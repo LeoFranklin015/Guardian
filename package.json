@@ -7,6 +7,9 @@
   "workspaces": [
     "server"
   ],
+  "overrides": {
+    "viem": "2.31.4"
+  },
   "scripts": {
     "test": "npm run test --workspaces --if-present",
     "typecheck": "npm run typecheck --workspaces --if-present",

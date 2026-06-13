@@ -8,13 +8,19 @@
     "start": "tsx --env-file=../.env src/index.ts",
     "send": "tsx --env-file=../.env src/scripts/send.ts",
     "check": "tsx --env-file=../.env src/scripts/check.ts",
+    "spike:delegation": "tsx --env-file=../.env src/scripts/spike-delegation-grant.ts",
+    "setup:accounts": "tsx --env-file=../.env src/scripts/setup-accounts.ts",
+    "spike:redeem": "tsx --env-file=../.env src/scripts/spike-redeem.ts",
+    "spike:1shot": "tsx --env-file=../.env src/scripts/spike-1shot.ts",
     "test": "vitest run",
     "test:watch": "vitest",
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
+    "@metamask/smart-accounts-kit": "^1.6.0",
     "express": "^4.21.2",
-    "twilio": "^5.4.0"
+    "twilio": "^5.4.0",
+    "viem": "^2.31.4"
   },
   "devDependencies": {
     "@types/express": "^4.17.21",
