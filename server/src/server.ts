@@ -4,6 +4,7 @@ import type { AppConfig } from './config.js';
 import { validateTwilioSignature } from './twilio/validateSignature.js';
 import { parseInboundMessage } from './twilio/parseInbound.js';
 import { downloadMedia } from './twilio/downloadMedia.js';
+import { transcribeAudio } from './venice/transcribe.js';
 import type { InboundMessage } from './twilio/types.js';
 
 const { MessagingResponse } = twilio.twiml;
@@ -23,7 +24,22 @@ export async function composeEchoReply(message: InboundMessage, config: AppConfi
         accountSid: config.twilio.accountSid,
         authToken: config.twilio.authToken,
       });
-      lines.push(`Got your ${media.contentType} (${media.bytes} bytes).`);
+
+      if (item.contentType.startsWith('audio/')) {
+        // Voice note → Venice ASR → transcript (degrades gracefully if Venice is unfunded).
+        try {
+          const transcript = await transcribeAudio(media.buffer, {
+            contentType: item.contentType,
+            filename: 'voice-note.ogg',
+          });
+          lines.push(transcript ? `You said: ${transcript}` : 'I could not make out any words in that voice note.');
+        } catch (err) {
+          lines.push(`Got your voice note (${media.bytes} bytes) — I couldn't transcribe it just now.`);
+          console.error('Venice ASR failed', err);
+        }
+      } else {
+        lines.push(`Got your ${media.contentType} (${media.bytes} bytes).`);
+      }
     } catch (err) {
       lines.push(`I received a ${item.contentType} attachment but could not download it.`);
       console.error('media download failed', { url: item.url, err });
