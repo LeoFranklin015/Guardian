@@ -12,6 +12,8 @@
     "setup:accounts": "tsx --env-file=../.env src/scripts/setup-accounts.ts",
     "spike:redeem": "tsx --env-file=../.env src/scripts/spike-redeem.ts",
     "spike:1shot": "tsx --env-file=../.env src/scripts/spike-1shot.ts",
+    "e2e:marketplace": "tsx --env-file=../.env src/scripts/e2e-marketplace.ts",
+    "broadcast:analyze": "tsx --env-file=../.env src/scripts/broadcast-analyze.ts",
     "test": "vitest run",
     "test:watch": "vitest",
     "typecheck": "tsc --noEmit"
@@ -21,12 +23,14 @@
     "@metamask/x402": "^0.2.0",
     "@x402/core": "^2.15.0",
     "@x402/express": "^2.15.0",
+    "@x402/fetch": "^2.15.0",
     "cors": "^2.8.6",
     "express": "^4.21.2",
     "twilio": "^5.4.0",
     "viem": "^2.31.4"
   },
   "devDependencies": {
+    "@types/cors": "^2.8.19",
     "@types/express": "^4.17.21",
     "@types/node": "^22.10.0",
     "tsx": "^4.19.4",
