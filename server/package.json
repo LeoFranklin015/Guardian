@@ -18,6 +18,10 @@
   },
   "dependencies": {
     "@metamask/smart-accounts-kit": "^1.6.0",
+    "@metamask/x402": "^0.2.0",
+    "@x402/core": "^2.15.0",
+    "@x402/express": "^2.15.0",
+    "cors": "^2.8.6",
     "express": "^4.21.2",
     "twilio": "^5.4.0",
     "viem": "^2.31.4"
