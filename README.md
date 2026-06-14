@@ -168,7 +168,6 @@ USDC on **Base Sepolia** with **gas paid in USDC**.
 | Dashboard | Next.js (React) · Tailwind |
 | Data | MongoDB |
 
-See [`ARCHITECTURE.md`](./ARCHITECTURE.md) for the annotated flow diagram.
 
 ---
 
