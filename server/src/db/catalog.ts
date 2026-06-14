@@ -39,7 +39,9 @@ const last10 = (s: string) => s.replace(/\D/g, '').slice(-10);
  * Each ward has its own grant — never a shared/global one. Returns null if that
  * ward has no grant.
  */
-export async function loadActiveGrant(wardWhatsapp?: string): Promise<{ bounds: PurchaseBounds; payer: StoredGrant; guardian: string } | null> {
+export async function loadActiveGrant(
+  wardWhatsapp?: string,
+): Promise<{ bounds: PurchaseBounds; payer: StoredGrant; guardian: string; grantedAt?: number } | null> {
   const db = await getDb();
   const filter = wardWhatsapp ? { wardDigits: last10(wardWhatsapp) } : {};
   const docs = await db.collection('grants').find(filter).sort({ 'grant.signedAt': -1 }).limit(1).toArray();
@@ -62,5 +64,7 @@ export async function loadActiveGrant(wardWhatsapp?: string): Promise<{ bounds: 
       guardianSmartAccount: g.guardianSmartAccount,
     },
     guardian: (latest?.guardian ?? g.owner ?? '').toLowerCase(),
+    // When this grant was signed — spend is counted from here (a re-grant resets the period).
+    grantedAt: g.signedAt ? Number(g.signedAt) : undefined,
   };
 }

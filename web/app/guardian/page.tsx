@@ -49,6 +49,18 @@ function initials(name: string): string {
   return (parts[0][0] + (parts[1]?.[0] ?? "")).toUpperCase();
 }
 
+// Twilio sandbox service window: a ward stays "connected" only while their last
+// message is < 24h old. After that the window closes and they must re-join.
+const WINDOW_MS = 24 * 60 * 60 * 1000;
+const isWardConnected = (w: Ward | null | undefined) =>
+  !!w?.lastSeenAt && Date.now() - Date.parse(w.lastSeenAt) < WINDOW_MS;
+const timeAgo = (iso: string) => {
+  const m = Math.floor((Date.now() - Date.parse(iso)) / 60000);
+  if (m < 1) return "· just now";
+  if (m < 60) return `· ${m}m ago`;
+  return `· ${Math.floor(m / 60)}h ago`;
+};
+
 export default function GuardianPage() {
   const [granted, setGranted] = useState(false);
   const [bounds, setBounds] = useState<Bounds | null>(null);
@@ -82,7 +94,7 @@ export default function GuardianPage() {
     setGuardianAddr(wallet.connection!.smartAccountAddress);
     api.getActivity(guardian).then(setActivity).catch(() => {});
     api.getAlerts(guardian).then(setAlerts).catch(() => {});
-    api.getWard(guardian).then((w) => { if (w) { setWardInfo(w); setWardForm(w); if (w.joinedAt) joinNotified.current = true; } }).catch(() => {});
+    api.getWard(guardian).then((w) => { if (w) { setWardInfo(w); setWardForm(w); if (isWardConnected(w)) joinNotified.current = true; } }).catch(() => {});
     api.getGrant(guardian).then((g) => {
       if (!g?.grant) return;
       setGrant(g.grant as unknown as Grant);
@@ -101,10 +113,12 @@ export default function GuardianPage() {
       api.checkWardJoin(guardian).then((w) => {
         if (!w) return;
         setWardInfo(w);
-        if (w.joinedAt && !joinNotified.current) {
+        const conn = isWardConnected(w);
+        if (conn && !joinNotified.current) {
           joinNotified.current = true;
           toast.success(`${w.name || "Your ward"} joined WhatsApp 🎉`, { description: "They're connected — the agent can help them now." });
         }
+        if (!conn) joinNotified.current = false; // window closed — re-toast if they re-join
       }).catch(() => {});
       api.getActivity(guardian).then(setActivity).catch(() => {});
       api.getAlerts(guardian).then(setAlerts).catch(() => {});
@@ -112,6 +126,7 @@ export default function GuardianPage() {
     return () => clearInterval(id);
   }, [wallet.connection]);
 
+  const wardConnected = isWardConnected(wardInfo);
   const spent = activity.filter((a) => a.kind === "purchase").reduce((s, a) => s + Number(a.amountUsdc ?? 0), 0);
   const cap = bounds ? Number(bounds.capUsdc) : 0;
   const remaining = useCountUp(Math.max(cap - spent, 0), granted && cap > 0);
@@ -234,13 +249,13 @@ export default function GuardianPage() {
                       <div className="flex items-center gap-1.5 text-sm text-muted-foreground"><MessageCircle className="h-3.5 w-3.5" /> {wardInfo.whatsapp}</div>
                     </div>
                   </div>
-                  {wardInfo.joinedAt ? (
+                  {wardConnected ? (
                     <Badge className="bg-emerald-50 text-emerald-700">
-                      <Check className="h-3 w-3" /> Connected · joined {new Date(wardInfo.joinedAt).toLocaleDateString(undefined, { month: "short", day: "numeric" })}
+                      <Check className="h-3 w-3" /> Connected · active {wardInfo.lastSeenAt ? timeAgo(wardInfo.lastSeenAt) : ""}
                     </Badge>
                   ) : (
                     <div className="flex items-center gap-2">
-                      <Badge variant="secondary" className="bg-amber-50 text-amber-700"><Loader2 className="h-3 w-3 animate-spin" /> Waiting to join</Badge>
+                      <Badge variant="secondary" className="bg-amber-50 text-amber-700"><Loader2 className="h-3 w-3 animate-spin" /> {wardInfo.joinedAt ? "Window expired — re-invite" : "Waiting to join"}</Badge>
                       {joinLink && (
                         <button onClick={copyLink} className="inline-flex items-center gap-1.5 rounded-sm bg-muted px-2.5 py-1.5 text-xs hover:text-foreground">
                           <Copy className="h-3.5 w-3.5" /> Copy join link

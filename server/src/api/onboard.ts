@@ -7,14 +7,13 @@ export interface Ward {
 }
 
 /** The fresh intro the ward receives on WhatsApp after the guardian finishes setup. */
-export function wardIntroMessage(name: string): string {
-  const hi = name.trim() ? `Hi ${name.trim()}` : 'Hi';
+export function wardIntroMessage(_name?: string): string {
   return [
-    `${hi} 👋 This is your personal assistant, set up by your family to help you pay bills, refill prescriptions, and buy what you need — safely.`,
+    `Hi 👋 I'm your personal assistant — your family set me up to help you with whatever you need, safely.`,
     '',
-    `Just send me a message, a voice note, or a photo of a bill. I'll take care of it and reply with what I did and how much is left. No app, no wallet, nothing to install.`,
+    `Just send me a message, a voice note, or a photo, and I'll take care of it and let you know what I did. No app, no wallet, nothing to install.`,
     '',
-    `Whenever you're ready, reply here and tell me what you need 🙂`,
+    `Whenever you're ready, just tell me what you need 🙂`,
   ].join('\n');
 }
 

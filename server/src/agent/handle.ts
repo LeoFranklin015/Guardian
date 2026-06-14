@@ -74,8 +74,20 @@ export async function handleWardMessage(message: InboundMessage, deps: AgentDeps
     return { reply: "Hi! Tell me what you'd like to buy — a message, a voice note, or a photo of a bill." };
   }
   console.log('[intent]', JSON.stringify(intent), 'from', image ? `photo${text ? ` (caption="${text}")` : ''}` : `text=${JSON.stringify(text)}`);
+
+  // A price / availability question — answer it, don't buy.
+  if (intent.action === 'price' && intent.listingId) {
+    const l = deps.store.get(intent.listingId);
+    if (l) {
+      return { reply: `${l.name} from ${l.sellerName} costs $${Number(l.priceUsdc).toFixed(2)}. Just tell me to buy it and I'll take care of it 🙂` };
+    }
+  }
+
   if (intent.action !== 'buy' || !intent.listingId) {
-    return { reply: `I couldn't match that to anything I can buy. You can ask for: ${catalog.map((l) => l.name).join('; ')}.` };
+    const options = catalog.length
+      ? ` Right now I can help you get: ${catalog.map((l) => l.name).join('; ')}.`
+      : '';
+    return { reply: `I'm not sure what you'd like me to get 🤔 You can send a message, a voice note, or a photo of a bill.${options}` };
   }
   const listing = deps.store.get(intent.listingId);
   if (!listing) return { reply: 'Sorry, that item is unavailable right now.' };
@@ -135,5 +147,10 @@ export async function handleWardMessage(message: InboundMessage, deps: AgentDeps
     txHash,
   });
   const code = result.paid?.deliverable ? ` Your code: ${result.paid.deliverable}.` : '';
-  return { reply: `✅ Paid ${result.totalUsdc} USDC for ${listing.name} from ${listing.sellerName}.${code}` };
+  // Report what's left of the budget after this purchase.
+  const cap = Number(deps.bounds.capUsdc) || 0;
+  const spent = Number(deps.spentUsdc?.() ?? '0') || 0;
+  const left = Math.max(0, cap - spent - (Number(result.totalUsdc) || 0));
+  const budgetNote = cap > 0 ? ` 💰 You have $${left.toFixed(2)} of your $${cap.toFixed(2)} budget left.` : '';
+  return { reply: `✅ Paid $${Number(result.totalUsdc).toFixed(2)} for ${listing.name} from ${listing.sellerName}.${code}${budgetNote}` };
 }

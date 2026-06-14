@@ -9,7 +9,8 @@ export interface Ward {
   name: string;
   whatsapp: string;
   guardian?: string; // the guardian (EOA) who owns this ward
-  joinedAt?: string; // ISO — set when the ward first messages (joined the sandbox)
+  joinedAt?: string; // ISO — set the first time the ward ever messages (joined the sandbox)
+  lastSeenAt?: string; // ISO — last inbound; the 24h Twilio service window is measured from here
 }
 
 // A merchant is the unit the guardian approves and the delegation pays.

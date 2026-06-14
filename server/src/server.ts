@@ -12,8 +12,12 @@ import type { InboundMessage } from './twilio/types.js';
 const { MessagingResponse } = twilio.twiml;
 
 export interface ServerDeps {
-  /** Handles a parsed ward message and returns the WhatsApp reply text. */
-  onMessage: (message: InboundMessage) => Promise<{ reply: string }>;
+  /**
+   * Handles a parsed ward message. Return `{ reply }` to answer inline via TwiML,
+   * or `{}` to respond with an empty TwiML (the real reply is sent out-of-band via
+   * the outbound API once async work — e.g. a settlement — completes).
+   */
+  onMessage: (message: InboundMessage) => Promise<{ reply?: string }>;
   /** If provided, the x402 seller storefront is mounted on this same app. */
   store?: ListingStore;
 }
@@ -51,7 +55,7 @@ export function createApp(config: AppConfig, deps: ServerDeps) {
       const message = parseInboundMessage(params);
       console.log('Inbound', { from: message.from, body: message.body, media: message.media.map((m) => m.contentType) });
       const { reply } = await deps.onMessage(message);
-      twiml.message(reply);
+      if (reply) twiml.message(reply); // empty TwiML when the reply follows via the outbound API
     } catch (err) {
       console.error('Failed to handle inbound message', err);
       twiml.message('Sorry — something went wrong handling that. Please try again.');

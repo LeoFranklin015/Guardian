@@ -7,7 +7,8 @@ export interface WardDoc {
   whatsapp?: string;
   digits?: string; // last-10 of the number — the per-ward key
   setupAt?: string;
-  joinedAt?: string;
+  joinedAt?: string; // first time they ever joined
+  lastSeenAt?: string; // most recent inbound — the 24h window is measured from here
 }
 
 /**
@@ -23,10 +24,15 @@ export async function markWardJoined(fromNumber: string): Promise<{ newlyJoined:
     // Wards are keyed by their number — look up THIS ward, not a global one.
     const ward = (await db.collection('ward').findOne({ digits }, { projection: { _id: 0 } })) as WardDoc | null;
     if (!ward) return { newlyJoined: false, ward: null };
-    if (ward.joinedAt) return { newlyJoined: false, ward };
-    const joinedAt = new Date().toISOString();
-    await db.collection('ward').updateOne({ digits }, { $set: { joinedAt } });
-    return { newlyJoined: true, ward: { ...ward, joinedAt } };
+    const now = new Date().toISOString();
+    // Was the 24h window closed (or never opened) right before this message?
+    const DAY = 24 * 60 * 60 * 1000;
+    const wasConnected = !!ward.lastSeenAt && Date.now() - Date.parse(ward.lastSeenAt) < DAY;
+    const newlyJoined = !wasConnected; // first join OR re-join after the window expired
+    const set: Record<string, string> = { lastSeenAt: now }; // every inbound reopens the window
+    if (!ward.joinedAt) set.joinedAt = now;
+    await db.collection('ward').updateOne({ digits }, { $set: set });
+    return { newlyJoined, ward: { ...ward, ...set } };
   } catch {
     return { newlyJoined: false, ward: null };
   }

@@ -3,6 +3,8 @@ import { createApp } from './server.js';
 import { createMemoryListingStore } from './marketplace/store.js';
 import { createTwilioClient, sendWhatsAppMessage } from './twilio/client.js';
 import { handleWardMessage } from './agent/handle.js';
+import { enqueue } from './agent/queue.js';
+import { loadSpentUsdc, loadWardBudget, budgetReply } from './agent/budget.js';
 import { markWardJoined } from './db/ward.js';
 import { wardIntroMessage } from './api/onboard.js';
 import { loadCatalogFromMongo, loadActiveGrant } from './db/catalog.js';
@@ -25,6 +27,28 @@ try {
 
 const baseUrl = `http://127.0.0.1:${config.port}`;
 
+// A pure greeting / "what is this?" / help message — explain what Aegis is,
+// rather than trying to match it to a product. Only consulted for text-only
+// messages (a photo or voice note is always an actionable request).
+function isGreetingOrHelp(body: string): boolean {
+  const b = body.toLowerCase().trim().replace(/[!.?,]+$/g, '').trim();
+  if (!b) return true;
+  if (/^(hi+|hey+|hello+|helo|yo|hola|namaste|sup|start|menu)$/.test(b)) return true;
+  if (/^good\s+(morning|afternoon|evening|day)$/.test(b)) return true;
+  if (/what(?:['’]s| is)? this|who are you|what (?:can|do) you do|how (?:does|do) (?:this|you) work|what are you|^help\b|help me/.test(b)) return true;
+  return false;
+}
+
+// "How much do I have left?" / "what's my budget?" — fetch + report, don't buy.
+function isBalanceQuery(body: string): boolean {
+  const b = body.toLowerCase();
+  if (/\b(budget|balance)\b/.test(b)) return true;
+  if (/how much.*\b(left|spent|remaining|do i have|have i)\b/.test(b)) return true;
+  if (/(money|budget|spending) (left|remaining)/.test(b)) return true;
+  if (/what(?:['’]s| is) (?:my )?(?:left|remaining|limit)/.test(b)) return true;
+  return false;
+}
+
 const app = createApp(config, {
   store,
   onMessage: async (message) => {
@@ -32,8 +56,13 @@ const app = createApp(config, {
     const { newlyJoined, ward } = await markWardJoined(message.from);
     if (newlyJoined) console.log(`Ward joined WhatsApp: ${message.from}`);
 
-    // Sandbox "join <code>" handshake — greet rather than treating it as a purchase.
-    if (/^join\b/i.test((message.body ?? '').trim())) {
+    const body = (message.body ?? '').trim();
+    const textOnly = message.media.length === 0;
+
+    // Fast paths (no on-chain work) — reply inline via TwiML, instantly:
+    //  • the sandbox "join <code>" handshake, or
+    //  • a greeting / "what is this?" → explain what Aegis is.
+    if (textOnly && (/^join\b/i.test(body) || isGreetingOrHelp(body))) {
       return { reply: wardIntroMessage(ward?.name ?? '') };
     }
 
@@ -43,27 +72,45 @@ const app = createApp(config, {
       return { reply: "I'm not set up yet — please ask your family to finish setup (connect a wallet and grant a budget) in the Aegis dashboard." };
     }
 
-    // 1Shot settlement can exceed Twilio's ~15s webhook timeout, so we ACK now and
-    // send the real result (✅ paid / refused / flagged) as a separate outbound
-    // message once the purchase completes.
-    void (async () => {
+    // Budget / "how much do I have left?" — fetch the live cap, spend, and on-chain
+    // wallet balance, and report inline (fast, no purchase).
+    if (textOnly && isBalanceQuery(body)) {
+      const summary = await loadWardBudget({
+        capUsdc: active.bounds.capUsdc,
+        ward: message.from,
+        guardian: active.guardian,
+        sinceMs: active.grantedAt,
+        smartAccount: active.payer.guardianSmartAccount,
+      });
+      return { reply: budgetReply(summary) };
+    }
+
+    // Actionable request. A purchase (intent → x402 → 1Shot settlement) can exceed
+    // Twilio's ~15s webhook window, so we answer the webhook with an empty response
+    // NOW (no "processing…" placeholder) and run the work on a per-ward queue,
+    // sending the real result (✅ paid / refused / flagged) via the outbound API.
+    enqueue(message.from, async () => {
       try {
+        // Real spend against the current grant → the bound check enforces the cap
+        // off-chain (clean refusal before gas) and the confirmation shows what's left.
+        const spent = await loadSpentUsdc(message.from, active.guardian, active.grantedAt);
         const { reply } = await handleWardMessage(message, {
           store,
           bounds: active.bounds,
           grant: active.payer,
           baseUrl,
           twilio: { accountSid: config.twilio.accountSid, authToken: config.twilio.authToken },
+          spentUsdc: () => String(spent),
           recordEvent: (e) => { void recordActivity({ ...e, guardian: active.guardian, ward: message.from }); },
         });
         await sendReply(message.from, reply);
       } catch (err) {
-        console.error('async handling failed', err);
+        console.error('queued handling failed', err);
         await sendReply(message.from, "Sorry — something went wrong handling that. Please try again.");
       }
-    })();
+    });
 
-    return { reply: "🛒 Got it — processing your request. I'll confirm here in a moment…" };
+    return {}; // empty TwiML — the result follows via the outbound API
   },
 });
 
