@@ -92,7 +92,8 @@ export default function GuardianPage() {
     }).catch(() => {});
   }, [wallet.connection]);
 
-  // Poll for THIS guardian's ward join → live status + one-time notification.
+  // Poll for THIS guardian's ward join + live activity/alerts (so refusals, flags
+  // and purchases appear on the dashboard within seconds, no refresh).
   useEffect(() => {
     const guardian = wallet.connection?.owner;
     if (!guardian) return;
@@ -105,6 +106,8 @@ export default function GuardianPage() {
           toast.success(`${w.name || "Your ward"} joined WhatsApp 🎉`, { description: "They're connected — the agent can help them now." });
         }
       }).catch(() => {});
+      api.getActivity(guardian).then(setActivity).catch(() => {});
+      api.getAlerts(guardian).then(setAlerts).catch(() => {});
     }, 6000);
     return () => clearInterval(id);
   }, [wallet.connection]);

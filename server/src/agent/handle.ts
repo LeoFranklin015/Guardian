@@ -103,7 +103,20 @@ export async function handleWardMessage(message: InboundMessage, deps: AgentDeps
     });
   } catch (err) {
     console.error('purchase failed', err);
-    return { reply: `Sorry, the payment didn't go through — ${(err as Error).message}` };
+    const msg = (err as Error).message;
+    const overCap = /exceeded|transfer-amount|allowance/i.test(msg);
+    // Surface the on-chain bound on the guardian dashboard as a refusal (not a silent error).
+    deps.recordEvent?.({
+      kind: 'refused',
+      title: `Refused: ${listing.name}`,
+      detail: listing.sellerName,
+      reason: overCap ? 'over the on-chain spending cap your guardian set' : 'payment could not be completed',
+    });
+    return {
+      reply: overCap
+        ? "Sorry, I can't — that would go over the spending limit your guardian set. I've let them know."
+        : `Sorry, the payment didn't go through — ${msg}`,
+    };
   }
 
   if (!result.ok) {
