@@ -33,6 +33,9 @@ export interface AgentDeps {
  *   plain-language reply. Voice/NL degrade to a keyword path when Venice is unfunded.
  */
 export async function handleWardMessage(message: InboundMessage, deps: AgentDeps): Promise<{ reply: string }> {
+  // 0) Catalog up front — drives the intent mapping (NOT the ASR; ASR stays generic).
+  const catalog = deps.store.list();
+
   // 1) Resolve the request text (transcribe a voice note via Venice ASR).
   let text = (message.body ?? '').trim();
   const audio = message.media.find((m) => m.contentType.startsWith('audio/'));
@@ -40,7 +43,14 @@ export async function handleWardMessage(message: InboundMessage, deps: AgentDeps
   if (!text && audio) {
     try {
       const media = await downloadMedia(audio.url, deps.twilio);
-      text = (await transcribeAudio(media.buffer, { contentType: audio.contentType, filename: 'voice.ogg' })).trim();
+      text = (await transcribeAudio(media.buffer, {
+        contentType: audio.contentType,
+        filename: 'voice.ogg',
+        language: 'en',
+        // Generic domain hint (NOT the catalog) — the intent model does the matching.
+        prompt: 'A short spoken request to buy a product, refill a prescription, pay a bill, or send money to family.',
+      })).trim();
+      console.log('[asr] transcript:', JSON.stringify(text));
     } catch (err) {
       console.error('ASR failed', err);
       return { reply: "I couldn't understand that voice note. Please type what you'd like to buy." };
@@ -48,7 +58,6 @@ export async function handleWardMessage(message: InboundMessage, deps: AgentDeps
   }
 
   // 2) Map to a catalog listing: a photo → Venice vision; otherwise text → Venice reasoning.
-  const catalog = deps.store.list();
   let intent: Intent;
   if (!text && image) {
     try {
@@ -63,6 +72,7 @@ export async function handleWardMessage(message: InboundMessage, deps: AgentDeps
   } else {
     return { reply: "Hi! Tell me what you'd like to buy — a message, a voice note, or a photo of a bill." };
   }
+  console.log('[intent]', JSON.stringify(intent), 'from', image && !text ? 'photo' : `text=${JSON.stringify(text)}`);
   if (intent.action !== 'buy' || !intent.listingId) {
     return { reply: `I couldn't match that to anything I can buy. You can ask for: ${catalog.map((l) => l.name).join('; ')}.` };
   }
