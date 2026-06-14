@@ -48,57 +48,8 @@ features, not edge cases. **This protects the user by construction — whoever's
 
 ## How it works
 
-```mermaid
-%%{init: {'theme':'dark', 'themeVariables': {'fontFamily':'Inter, sans-serif'}, 'flowchart': {'curve':'basis'}}}%%
-flowchart LR
-    subgraph GUARD["🛡️ GUARDIAN — one-time setup"]
-        direction LR
-        G1["Guardian<br>connects wallet · sets bounds"]
-        G2["MetaMask Smart Accounts Kit<br>ERC-7715 grant · cap · per-tx · merchants · expiry"]
-        G1 --> G2
-    end
+<img width="1440" height="1500" alt="image" src="https://github.com/user-attachments/assets/1a26e77f-b206-4e1d-8f70-30a915d10f2b" />
 
-    subgraph OFF["💬 OFF-CHAIN — THE AGENT"]
-        direction TB
-        W["Ward · WhatsApp<br>text · voice · photo"]
-        SRV["Agent server<br>Node+TS · per-ward queue"]
-        subgraph VEN["🧠 VENICE AI — parallel"]
-            direction TB
-            ASR["ASR<br>voice → text"]
-            VIS["Vision<br>photo → bill"]
-            RSN["Reasoning<br>intent · price vs buy"]
-            SCAM["Scam screen<br>fixed rubric"]
-        end
-        CHK{"Bound check<br>cap · per-tx · merchant · budget"}
-        REF["Refuse + alert guardian<br>guardian can override"]
-        W --> SRV --> VEN --> CHK
-        CHK -->|"out of bounds / scam"| REF
-    end
-
-    subgraph ON["💸 ON-CHAIN — BOUNDED SETTLEMENT"]
-        direction TB
-        BR["x402 + ERC-7710<br>pay /buy by redeeming the delegation"]
-        OS["1Shot relayer<br>redeem 7710 · gas in USDC"]
-        CH["Base Sepolia · USDC<br>merchant + fee · enforcers hold the bound"]
-        BR --> OS --> CH
-    end
-
-    G2 -. "delegation" .-> BR
-    CHK -->|"in bounds"| BR
-    CH -. "reply · result + budget" .-> W
-    REF -. "alert" .-> G1
-
-    style GUARD fill:#140a02,stroke:#F6851B,stroke-width:2px,stroke-dasharray:6 4,color:#F6851B
-    style OFF fill:#0a0a0f,stroke:#a855f7,stroke-width:2px,stroke-dasharray:6 4,color:#c4b5fd
-    style VEN fill:#150708,stroke:#ef4444,stroke-width:1.5px,stroke-dasharray:5 4,color:#fca5a5
-    style ON fill:#03100a,stroke:#22c55e,stroke-width:2px,stroke-dasharray:6 4,color:#86efac
-    classDef node fill:#15151b,stroke:#3a3a44,color:#e5e7eb
-    classDef verdict fill:#1a1505,stroke:#eab308,color:#fde68a
-    classDef bridge fill:#0a1326,stroke:#3b82f6,color:#93c5fd
-    class G1,G2,W,SRV,ASR,VIS,RSN,SCAM,REF,OS,CH node
-    class CHK verdict
-    class BR bridge
-```
 
 **Step by step:**
 
