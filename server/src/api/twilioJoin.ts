@@ -1,7 +1,7 @@
 import twilio from 'twilio';
 import { getDb } from '../db/mongo.js';
 
-interface WardDoc { name?: string; whatsapp?: string; digits?: string; joinedAt?: string; setupAt?: string }
+interface WardDoc { name?: string; whatsapp?: string; digits?: string; guardian?: string; joinedAt?: string; setupAt?: string }
 
 /**
  * Detect a sandbox join the webhook can't see. Twilio consumes the literal
@@ -11,11 +11,14 @@ interface WardDoc { name?: string; whatsapp?: string; digits?: string; joinedAt?
  */
 const last10 = (s: string) => (s ?? '').replace(/\D/g, '').slice(-10);
 
-export async function checkWardJoinedViaTwilio(whatsapp?: string): Promise<WardDoc | null> {
+export async function checkWardJoinedViaTwilio(whatsapp?: string, guardian?: string): Promise<WardDoc | null> {
   const db = await getDb();
+  const filter: Record<string, string> = {};
+  if (whatsapp) filter.digits = last10(whatsapp);
+  if (guardian) filter.guardian = guardian.toLowerCase();
   const ward = (whatsapp
-    ? await db.collection('ward').findOne({ digits: last10(whatsapp) }, { projection: { _id: 0 } })
-    : (await db.collection('ward').find({}, { projection: { _id: 0 } }).sort({ setupAt: -1 }).limit(1).toArray())[0]) as WardDoc | null;
+    ? await db.collection('ward').findOne(filter, { projection: { _id: 0 } })
+    : (await db.collection('ward').find(filter, { projection: { _id: 0 } }).sort({ setupAt: -1 }).limit(1).toArray())[0]) as WardDoc | null;
   if (!ward?.whatsapp) return null;
   if (ward.joinedAt) return ward; // already known — don't hit Twilio again
 

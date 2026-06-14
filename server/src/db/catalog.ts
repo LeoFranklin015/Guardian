@@ -39,11 +39,11 @@ const last10 = (s: string) => s.replace(/\D/g, '').slice(-10);
  * Each ward has its own grant — never a shared/global one. Returns null if that
  * ward has no grant.
  */
-export async function loadActiveGrant(wardWhatsapp?: string): Promise<{ bounds: PurchaseBounds; payer: StoredGrant } | null> {
+export async function loadActiveGrant(wardWhatsapp?: string): Promise<{ bounds: PurchaseBounds; payer: StoredGrant; guardian: string } | null> {
   const db = await getDb();
   const filter = wardWhatsapp ? { wardDigits: last10(wardWhatsapp) } : {};
   const docs = await db.collection('grants').find(filter).sort({ 'grant.signedAt': -1 }).limit(1).toArray();
-  const latest = docs[0] as { grant?: Record<string, string>; bounds?: Record<string, unknown> } | undefined;
+  const latest = docs[0] as { grant?: Record<string, string>; bounds?: Record<string, unknown>; guardian?: string } | undefined;
   const g = latest?.grant;
   const b = latest?.bounds;
   if (!g?.permissionContext || !g?.delegationManager || !g?.guardianSmartAccount || !b) return null;
@@ -61,5 +61,6 @@ export async function loadActiveGrant(wardWhatsapp?: string): Promise<{ bounds: 
       permissionContext: g.permissionContext,
       guardianSmartAccount: g.guardianSmartAccount,
     },
+    guardian: (latest?.guardian ?? g.owner ?? '').toLowerCase(),
   };
 }

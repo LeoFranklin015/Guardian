@@ -54,7 +54,7 @@ const app = createApp(config, {
           grant: active.payer,
           baseUrl,
           twilio: { accountSid: config.twilio.accountSid, authToken: config.twilio.authToken },
-          recordEvent: (e) => { void recordActivity(e); },
+          recordEvent: (e) => { void recordActivity({ ...e, guardian: active.guardian, ward: message.from }); },
         });
         await sendReply(message.from, reply);
       } catch (err) {

@@ -65,12 +65,16 @@ export function createApiRouter() {
     res.status(201).json(product);
   }));
 
-  // ── Grant (per ward: the guardian's signed delegation + bounds) ───────────────
-  // ?whatsapp= → the grant for that ward; otherwise the most recent grant.
+  // Read the `?guardian=` query → lowercased EOA used to scope rows to one guardian.
+  const gq = (req: Request) => (req.query.guardian ? String(req.query.guardian).toLowerCase() : '');
+
+  // ── Grant (per ward + per guardian) ───────────────────────────────────────────
   r.get('/grant', h(async (req, res) => {
     const db = await getDb();
     const wa = req.query.whatsapp ? String(req.query.whatsapp) : '';
-    const filter = wa ? { wardDigits: last10(wa) } : {};
+    const filter: Record<string, string> = {};
+    if (wa) filter.wardDigits = last10(wa);
+    if (gq(req)) filter.guardian = gq(req);
     const [latest] = await db.collection('grants').find(filter, NO_ID).sort({ 'grant.signedAt': -1 }).limit(1).toArray();
     res.json(latest ?? null);
   }));
@@ -83,45 +87,47 @@ export function createApiRouter() {
     }
     const db = await getDb();
     const wardDigits = ward ? last10(String(ward)) : undefined; // links the grant to this ward
-    await db.collection('grants').insertOne({ grant, bounds, ward: ward ?? null, wardDigits, ingestedAt: new Date() });
-    // Sync merchant approvals from the granted bounds.
+    const guardian = (grant.owner ? String(grant.owner) : '').toLowerCase(); // links it to the guardian
+    await db.collection('grants').insertOne({ grant, bounds, ward: ward ?? null, wardDigits, guardian, ingestedAt: new Date() });
     const approvedIds: string[] = Array.isArray(bounds?.approvedMerchants) ? bounds.approvedMerchants.map((m: { id: string }) => m.id) : [];
     await db.collection('merchants').updateMany({}, [{ $set: { approved: { $in: ['$id', approvedIds] } } }]);
     res.status(201).json({ ok: true, guardianSmartAccount: grant.guardianSmartAccount, ward: ward ?? null });
   }));
 
-  // ── Wards (each keyed by their WhatsApp number — distinct entities) ───────────
-  r.get('/wards', h(async (_req, res) => {
+  // ── Wards (keyed by number, owned by a guardian — only visible to that guardian) ─
+  r.get('/wards', h(async (req, res) => {
     const db = await getDb();
-    res.json(await db.collection('ward').find({}, NO_ID).sort({ setupAt: -1 }).toArray());
+    const filter = gq(req) ? { guardian: gq(req) } : {};
+    res.json(await db.collection('ward').find(filter, NO_ID).sort({ setupAt: -1 }).toArray());
   }));
 
-  // ?whatsapp= → that ward; otherwise the most recently set-up ward.
+  // ?guardian= (+ optional ?whatsapp=) → that guardian's ward; else most-recent for the guardian.
   r.get('/ward', h(async (req, res) => {
     const db = await getDb();
     const wa = req.query.whatsapp ? String(req.query.whatsapp) : '';
+    const filter: Record<string, string> = {};
+    if (wa) filter.digits = last10(wa);
+    if (gq(req)) filter.guardian = gq(req);
     const ward = wa
-      ? await db.collection('ward').findOne({ digits: last10(wa) }, NO_ID)
-      : (await db.collection('ward').find({}, NO_ID).sort({ setupAt: -1 }).limit(1).toArray())[0] ?? null;
+      ? await db.collection('ward').findOne(filter, NO_ID)
+      : (await db.collection('ward').find(filter, NO_ID).sort({ setupAt: -1 }).limit(1).toArray())[0] ?? null;
     res.json(ward ?? null);
   }));
 
   // Poll Twilio's Messages API to catch a sandbox join the webhook never receives.
   r.get('/ward/check-join', h(async (req, res) => {
-    res.json(await checkWardJoinedViaTwilio(req.query.whatsapp ? String(req.query.whatsapp) : undefined));
+    res.json(await checkWardJoinedViaTwilio(req.query.whatsapp ? String(req.query.whatsapp) : undefined, gq(req) || undefined));
   }));
 
   r.post('/ward', h(async (req, res) => {
-    const { name, whatsapp } = req.body ?? {};
+    const { name, whatsapp, guardian } = req.body ?? {};
     if (!whatsapp) { res.status(400).json({ error: 'whatsapp number is required' }); return; }
     const digits = last10(String(whatsapp));
+    const set: Record<string, string> = { name: name ?? '', whatsapp, digits, setupAt: new Date().toISOString() };
+    if (guardian) set.guardian = String(guardian).toLowerCase(); // ownership
     const db = await getDb();
     // Upsert by number → one doc per ward. setupAt resets the join watch; clear joinedAt.
-    await db.collection('ward').updateOne(
-      { digits },
-      { $set: { name: name ?? '', whatsapp, digits, setupAt: new Date().toISOString() }, $unset: { joinedAt: '' } },
-      { upsert: true },
-    );
+    await db.collection('ward').updateOne({ digits }, { $set: set, $unset: { joinedAt: '' } }, { upsert: true });
     res.json({ name: name ?? '', whatsapp });
   }));
 
@@ -129,9 +135,12 @@ export function createApiRouter() {
   r.post('/ward/joined', h(async (req, res) => {
     const db = await getDb();
     const wa = req.body?.whatsapp ?? req.query.whatsapp;
+    const filter: Record<string, string> = {};
+    if (wa) filter.digits = last10(String(wa));
+    if (gq(req)) filter.guardian = gq(req);
     const ward = wa
-      ? await db.collection('ward').findOne({ digits: last10(String(wa)) }, NO_ID)
-      : (await db.collection('ward').find({}, NO_ID).sort({ setupAt: -1 }).limit(1).toArray())[0];
+      ? await db.collection('ward').findOne(filter, NO_ID)
+      : (await db.collection('ward').find(filter, NO_ID).sort({ setupAt: -1 }).limit(1).toArray())[0];
     if (!ward?.whatsapp) { res.status(400).json({ error: 'No ward set up.' }); return; }
     const joinedAt = ward.joinedAt ?? new Date().toISOString();
     await db.collection('ward').updateOne({ digits: ward.digits }, { $set: { joinedAt } });
@@ -159,20 +168,23 @@ export function createApiRouter() {
     }
   }));
 
-  // ── Activity / sales / alerts ─────────────────────────────────────────────────
-  r.get('/activity', h(async (_req, res) => {
+  // ── Activity / alerts (guardian-scoped) + sales (seller view, global) ─────────
+  r.get('/activity', h(async (req, res) => {
     const db = await getDb();
-    res.json(await db.collection('activity').find({}, NO_ID).sort({ at: -1 }).toArray());
+    const filter = gq(req) ? { guardian: gq(req) } : {};
+    res.json(await db.collection('activity').find(filter, NO_ID).sort({ at: -1 }).toArray());
   }));
 
+  // Sales is the seller's view (not guardian-scoped) — the seller page filters by merchant.
   r.get('/sales', h(async (_req, res) => {
     const db = await getDb();
     res.json(await db.collection('activity').find({ kind: 'purchase' }, NO_ID).sort({ at: -1 }).toArray());
   }));
 
-  r.get('/alerts', h(async (_req, res) => {
+  r.get('/alerts', h(async (req, res) => {
     const db = await getDb();
-    res.json(await db.collection('alerts').find({}, NO_ID).sort({ at: -1 }).toArray());
+    const filter = gq(req) ? { guardian: gq(req) } : {};
+    res.json(await db.collection('alerts').find(filter, NO_ID).sort({ at: -1 }).toArray());
   }));
 
   r.post('/alerts/:id/resolve', h(async (req, res) => {

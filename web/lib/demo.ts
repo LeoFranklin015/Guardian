@@ -8,6 +8,7 @@ export const BASESCAN = "https://sepolia.basescan.org";
 export interface Ward {
   name: string;
   whatsapp: string;
+  guardian?: string; // the guardian (EOA) who owns this ward
   joinedAt?: string; // ISO — set when the ward first messages (joined the sandbox)
 }
 

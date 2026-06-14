@@ -67,36 +67,37 @@ export default function GuardianPage() {
   const joinNotified = useRef(false);
   const wallet = useWallet();
 
-  // Everything comes from the backend DB — no dummy data.
+  // Global (not guardian-specific): the merchant catalog + sandbox join link.
   useEffect(() => {
-    api.getActivity().then(setActivity).catch(() => toast.error("Couldn't load activity — is `npm run api` running on :4000?"));
-    api.getAlerts().then(setAlerts).catch(() => {});
     api.getMerchants().then(setMerchantList).catch(() => {});
-    api.getWard().then((w) => { if (w) { setWardInfo(w); setWardForm(w); if (w.joinedAt) joinNotified.current = true; } }).catch(() => {});
     api.getConfig().then((c) => setJoinLink(c.joinLink)).catch(() => {});
-    api.getGrant().then((g) => {
+  }, []);
+
+  // Guardian-scoped: once MetaMask connects, load only THIS guardian's ward + grant
+  // + activity + alerts. A different wallet sees a different (or empty) set.
+  useEffect(() => {
+    const guardian = wallet.connection?.owner;
+    if (!guardian) return;
+    setOwner(guardian);
+    setGuardianAddr(wallet.connection!.smartAccountAddress);
+    api.getActivity(guardian).then(setActivity).catch(() => {});
+    api.getAlerts(guardian).then(setAlerts).catch(() => {});
+    api.getWard(guardian).then((w) => { if (w) { setWardInfo(w); setWardForm(w); if (w.joinedAt) joinNotified.current = true; } }).catch(() => {});
+    api.getGrant(guardian).then((g) => {
       if (!g?.grant) return;
       setGrant(g.grant as unknown as Grant);
       setGuardianAddr(g.grant.guardianSmartAccount);
-      if (g.grant.owner) setOwner(g.grant.owner);
       if (g.bounds) { setBounds(g.bounds as Bounds); setDraft(g.bounds as Bounds); }
       setGranted(true);
     }).catch(() => {});
-  }, []);
-
-  // Reflect a header-initiated connect.
-  useEffect(() => {
-    if (!wallet.connection) return;
-    setGuardianAddr(wallet.connection.smartAccountAddress);
-    setOwner(wallet.connection.owner);
   }, [wallet.connection]);
 
-  // Poll for the ward's WhatsApp join → live status + a one-time notification.
-  // check-join also queries Twilio's Messages API, so the join code itself is
-  // detected (the webhook never receives it). Short-circuits once joined.
+  // Poll for THIS guardian's ward join → live status + one-time notification.
   useEffect(() => {
+    const guardian = wallet.connection?.owner;
+    if (!guardian) return;
     const id = setInterval(() => {
-      api.checkWardJoin().then((w) => {
+      api.checkWardJoin(guardian).then((w) => {
         if (!w) return;
         setWardInfo(w);
         if (w.joinedAt && !joinNotified.current) {
@@ -106,7 +107,7 @@ export default function GuardianPage() {
       }).catch(() => {});
     }, 6000);
     return () => clearInterval(id);
-  }, []);
+  }, [wallet.connection]);
 
   const spent = activity.filter((a) => a.kind === "purchase").reduce((s, a) => s + Number(a.amountUsdc ?? 0), 0);
   const cap = bounds ? Number(bounds.capUsdc) : 0;
@@ -145,7 +146,7 @@ export default function GuardianPage() {
       // the 1Shot redemption pays two (merchant + relayer fee). Merchant restriction
       // is enforced by the agent off-chain; the on-chain caveats are token + cap + delegate.
       const g = await grantUsdcDelegation(conn, draft.capUsdc); // MetaMask EIP-712 popup
-      const ward = await api.saveWard({ name, whatsapp });       // save this ward (keyed by number)
+      const ward = await api.saveWard({ name, whatsapp, guardian: conn.owner }); // save this ward, owned by this guardian
       await persistGrant(g, draft, whatsapp);                    // save grant LINKED to this ward + sync approvals
 
       if (!joinLink) { const cfg = await api.getConfig(); setJoinLink(cfg.joinLink); }
@@ -232,7 +233,7 @@ export default function GuardianPage() {
                   )}
                 </div>
               ) : (
-                <div className="text-sm text-muted-foreground">Not set up yet — add their name + WhatsApp number when you grant.</div>
+                <div className="text-sm text-muted-foreground">{owner ? "No ward yet — add their name + WhatsApp number when you grant." : "Connect MetaMask to see your ward(s)."}</div>
               )}
             </CardContent>
           </Card>

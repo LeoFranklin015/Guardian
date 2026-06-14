@@ -8,6 +8,8 @@ export interface AgentEvent {
   amountUsdc?: string;
   txHash?: string;
   reason?: string;
+  guardian?: string; // owner EOA (lowercased) — scopes the event to a guardian
+  ward?: string; // ward whatsapp — which ward this was for
 }
 
 let seq = 0;
@@ -18,7 +20,8 @@ export async function recordActivity(e: AgentEvent): Promise<void> {
     const db = await getDb();
     const at = new Date().toISOString();
     const id = `a_${Date.now()}_${seq++}`;
-    await db.collection('activity').insertOne({ id, at, ...e });
+    const guardian = e.guardian ? e.guardian.toLowerCase() : undefined;
+    await db.collection('activity').insertOne({ id, at, ...e, guardian });
     if (e.kind === 'flagged') {
       await db.collection('alerts').insertOne({
         id: `al_${Date.now()}_${seq++}`,
@@ -26,6 +29,8 @@ export async function recordActivity(e: AgentEvent): Promise<void> {
         message: e.detail,
         reasons: e.reason ? [e.reason] : [],
         status: 'pending',
+        guardian,
+        ward: e.ward,
       });
     }
   } catch {

@@ -34,25 +34,31 @@ export interface StoredGrant {
   bounds: { capUsdc: string; perTxLimitUsdc: string; approvedMerchants: { id: string; name: string }[]; expiresAt: number };
 }
 
+const qs = (params: Record<string, string | undefined>) => {
+  const p = Object.entries(params).filter(([, v]) => v).map(([k, v]) => `${k}=${encodeURIComponent(v as string)}`);
+  return p.length ? `?${p.join("&")}` : "";
+};
+
 export const api = {
   enabled: Boolean(BASE),
   base: BASE,
 
   getMerchants: () => get<Merchant[]>("/api/merchants"),
-  getProducts: (merchantId?: string) =>
-    get<Product[]>(`/api/products${merchantId ? `?merchantId=${encodeURIComponent(merchantId)}` : ""}`),
-  getActivity: () => get<ActivityEvent[]>("/api/activity"),
-  getAlerts: () => get<Alert[]>("/api/alerts"),
-  getGrant: () => get<StoredGrant | null>("/api/grant"),
+  getProducts: (merchantId?: string) => get<Product[]>(`/api/products${qs({ merchantId })}`),
+  // Guardian-scoped: pass the connected wallet to see only this guardian's data.
+  getActivity: (guardian?: string) => get<ActivityEvent[]>(`/api/activity${qs({ guardian })}`),
+  getAlerts: (guardian?: string) => get<Alert[]>(`/api/alerts${qs({ guardian })}`),
+  getGrant: (guardian?: string) => get<StoredGrant | null>(`/api/grant${qs({ guardian })}`),
 
   createMerchant: (input: { name: string; category: string; payTo: string }) => post<Merchant>("/api/merchants", input),
   createProduct: (input: { merchantId: string; name: string; priceUsdc: string; deliverable: string; description?: string }) =>
     post<Product>("/api/products", input),
   resolveAlert: (id: string, status: "approved" | "denied") => post(`/api/alerts/${id}/resolve`, { status }),
 
-  getWard: (whatsapp?: string) => get<Ward | null>(`/api/ward${whatsapp ? `?whatsapp=${encodeURIComponent(whatsapp)}` : ""}`),
-  checkWardJoin: (whatsapp?: string) => get<Ward | null>(`/api/ward/check-join${whatsapp ? `?whatsapp=${encodeURIComponent(whatsapp)}` : ""}`),
-  saveWard: (input: Ward) => post<Ward>("/api/ward", input),
+  getWards: (guardian?: string) => get<Ward[]>(`/api/wards${qs({ guardian })}`),
+  getWard: (guardian?: string, whatsapp?: string) => get<Ward | null>(`/api/ward${qs({ guardian, whatsapp })}`),
+  checkWardJoin: (guardian?: string, whatsapp?: string) => get<Ward | null>(`/api/ward/check-join${qs({ guardian, whatsapp })}`),
+  saveWard: (input: { name: string; whatsapp: string; guardian?: string }) => post<Ward>("/api/ward", input),
   onboardWard: (input: Ward) => post<{ ok: boolean; sid: string; ward: Ward }>("/api/ward/onboard", input),
   getConfig: () => get<{ sandboxNumber: string; keyword: string; joinLink: string; configured: boolean }>("/api/config"),
 };
