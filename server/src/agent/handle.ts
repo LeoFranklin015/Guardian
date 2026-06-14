@@ -6,7 +6,8 @@ import type { StoredGrant } from '../buyer/storedGrantProvider.js';
 import type { AgentEvent } from '../db/activity.js';
 import { downloadMedia } from '../twilio/downloadMedia.js';
 import { transcribeAudio } from '../venice/transcribe.js';
-import { resolveIntent } from '../venice/reason.js';
+import { resolveIntent, type Intent } from '../venice/reason.js';
+import { extractIntentFromImage } from '../venice/vision.js';
 import { screenForScam } from './scamRubric.js';
 import { purchase } from '../buyer/purchase.js';
 
@@ -35,20 +36,33 @@ export async function handleWardMessage(message: InboundMessage, deps: AgentDeps
   // 1) Resolve the request text (transcribe a voice note via Venice ASR).
   let text = (message.body ?? '').trim();
   const audio = message.media.find((m) => m.contentType.startsWith('audio/'));
+  const image = message.media.find((m) => m.contentType.startsWith('image/'));
   if (!text && audio) {
     try {
       const media = await downloadMedia(audio.url, deps.twilio);
       text = (await transcribeAudio(media.buffer, { contentType: audio.contentType, filename: 'voice.ogg' })).trim();
     } catch (err) {
       console.error('ASR failed', err);
-      return { reply: "I couldn't understand that voice note (my hearing isn't set up yet). Please type what you'd like to buy." };
+      return { reply: "I couldn't understand that voice note. Please type what you'd like to buy." };
     }
   }
-  if (!text) return { reply: "Hi! Tell me what you'd like to buy — text or a voice note." };
 
-  // 2) Map to a catalog listing (Venice, with a keyword fallback).
+  // 2) Map to a catalog listing: a photo → Venice vision; otherwise text → Venice reasoning.
   const catalog = deps.store.list();
-  const intent = await resolveIntent(text, catalog);
+  let intent: Intent;
+  if (!text && image) {
+    try {
+      const media = await downloadMedia(image.url, deps.twilio);
+      intent = await extractIntentFromImage(media.buffer, image.contentType, catalog);
+    } catch (err) {
+      console.error('vision failed', err);
+      return { reply: "I couldn't read that photo. Please type what you'd like, or send a voice note." };
+    }
+  } else if (text) {
+    intent = await resolveIntent(text, catalog);
+  } else {
+    return { reply: "Hi! Tell me what you'd like to buy — a message, a voice note, or a photo of a bill." };
+  }
   if (intent.action !== 'buy' || !intent.listingId) {
     return { reply: `I couldn't match that to anything I can buy. You can ask for: ${catalog.map((l) => l.name).join('; ')}.` };
   }

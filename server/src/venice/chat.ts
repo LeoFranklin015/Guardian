@@ -19,7 +19,7 @@ export async function chat(messages: ChatMessage[], opts: ChatOpts = {}): Promis
     method: 'POST',
     headers: { Authorization: `Bearer ${veniceKey()}`, 'Content-Type': 'application/json' },
     body: JSON.stringify({
-      model: opts.model ?? 'qwen3-4b',
+      model: opts.model ?? 'mistral-small-3-2-24b-instruct',
       messages,
       max_tokens: opts.maxTokens ?? 400,
       temperature: opts.temperature ?? 0,
