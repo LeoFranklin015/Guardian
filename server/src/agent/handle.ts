@@ -57,12 +57,13 @@ export async function handleWardMessage(message: InboundMessage, deps: AgentDeps
     }
   }
 
-  // 2) Map to a catalog listing: a photo → Venice vision; otherwise text → Venice reasoning.
+  // 2) Map to a catalog listing. A photo is the primary content → read it with Venice
+  //    vision (any caption is passed only as a hint). Otherwise text → Venice reasoning.
   let intent: Intent;
-  if (!text && image) {
+  if (image) {
     try {
       const media = await downloadMedia(image.url, deps.twilio);
-      intent = await extractIntentFromImage(media.buffer, image.contentType, catalog);
+      intent = await extractIntentFromImage(media.buffer, image.contentType, catalog, text);
     } catch (err) {
       console.error('vision failed', err);
       return { reply: "I couldn't read that photo. Please type what you'd like, or send a voice note." };
@@ -72,7 +73,7 @@ export async function handleWardMessage(message: InboundMessage, deps: AgentDeps
   } else {
     return { reply: "Hi! Tell me what you'd like to buy — a message, a voice note, or a photo of a bill." };
   }
-  console.log('[intent]', JSON.stringify(intent), 'from', image && !text ? 'photo' : `text=${JSON.stringify(text)}`);
+  console.log('[intent]', JSON.stringify(intent), 'from', image ? `photo${text ? ` (caption="${text}")` : ''}` : `text=${JSON.stringify(text)}`);
   if (intent.action !== 'buy' || !intent.listingId) {
     return { reply: `I couldn't match that to anything I can buy. You can ask for: ${catalog.map((l) => l.name).join('; ')}.` };
   }
