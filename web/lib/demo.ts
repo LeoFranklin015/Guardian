@@ -3,9 +3,13 @@
 
 export const BASESCAN = "https://sepolia.basescan.org";
 
-// The configured ward (the person who interacts over WhatsApp). Identity only —
-// not financial data; the agent's bound lives entirely in the on-chain delegation.
-export const ward = { name: "Grandma Jo", whatsapp: "+91 98765 43210" };
+// The ward (the person who interacts over WhatsApp). Set up by the guardian and
+// stored in the DB — identity only; the agent's bound lives in the on-chain delegation.
+export interface Ward {
+  name: string;
+  whatsapp: string;
+  joinedAt?: string; // ISO — set when the ward first messages (joined the sandbox)
+}
 
 // A merchant is the unit the guardian approves and the delegation pays.
 export interface Merchant {

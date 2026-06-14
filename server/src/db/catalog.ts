@@ -1,0 +1,60 @@
+import { getDb } from './mongo.js';
+import type { ListingInput } from '../marketplace/types.js';
+import type { PurchaseBounds } from '../bounds/types.js';
+import type { StoredGrant } from '../buyer/storedGrantProvider.js';
+
+interface MerchantDoc { id: string; name: string; payTo: string }
+interface ProductDoc { id: string; merchantId: string; name: string; description?: string; priceUsdc: string; deliverable?: string }
+
+/** Load the dashboard's catalog (merchants + products) as agent listings. */
+export async function loadCatalogFromMongo(): Promise<ListingInput[]> {
+  const db = await getDb();
+  const [merchants, products] = await Promise.all([
+    db.collection('merchants').find({}).toArray() as Promise<unknown[]>,
+    db.collection('products').find({}).toArray() as Promise<unknown[]>,
+  ]);
+  const byId = new Map((merchants as unknown as MerchantDoc[]).map((m) => [m.id, m]));
+  const out: ListingInput[] = [];
+  for (const p of products as unknown as ProductDoc[]) {
+    const m = byId.get(p.merchantId);
+    if (!m?.payTo) continue; // skip products whose merchant has no payout
+    out.push({
+      sellerId: p.merchantId,
+      sellerName: m.name,
+      name: p.name,
+      description: p.description ?? '',
+      priceUsdc: String(p.priceUsdc),
+      payTo: m.payTo,
+      deliverable: p.deliverable ?? 'RECEIPT',
+    });
+  }
+  return out;
+}
+
+/**
+ * Load the active guardian grant: the bounds the agent enforces off-chain AND the
+ * signed delegation it redeems on-chain. Returns null if no grant has been made.
+ */
+export async function loadActiveGrant(): Promise<{ bounds: PurchaseBounds; payer: StoredGrant } | null> {
+  const db = await getDb();
+  const docs = await db.collection('grants').find({}).sort({ 'grant.signedAt': -1 }).limit(1).toArray();
+  const latest = docs[0] as { grant?: Record<string, string>; bounds?: Record<string, unknown> } | undefined;
+  const g = latest?.grant;
+  const b = latest?.bounds;
+  if (!g?.permissionContext || !g?.delegationManager || !g?.guardianSmartAccount || !b) return null;
+
+  const approved = Array.isArray(b.approvedMerchants) ? (b.approvedMerchants as { id: string }[]) : [];
+  return {
+    bounds: {
+      capUsdc: String(b.capUsdc ?? '0'),
+      perTxLimitUsdc: b.perTxLimitUsdc ? String(b.perTxLimitUsdc) : undefined,
+      allowedSellers: approved.map((m) => m.id),
+      expiresAt: Number(b.expiresAt ?? 0),
+    },
+    payer: {
+      delegationManager: g.delegationManager,
+      permissionContext: g.permissionContext,
+      guardianSmartAccount: g.guardianSmartAccount,
+    },
+  };
+}

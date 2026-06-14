@@ -2,12 +2,12 @@
 // DB-only: no demo fallback. Reads throw on failure so the UI can surface
 // "API unreachable" instead of silently showing stale/fake data.
 
-import type { Merchant, Product, ActivityEvent, Alert } from "./demo";
+import type { Merchant, Product, ActivityEvent, Alert, Ward } from "./demo";
 
 const BASE = process.env.NEXT_PUBLIC_API_BASE ?? "";
 
 function requireBase(): string {
-  if (!BASE) throw new Error("NEXT_PUBLIC_API_BASE is not set (dashboard2/.env.local).");
+  if (!BASE) throw new Error("NEXT_PUBLIC_API_BASE is not set (web/.env.local).");
   return BASE;
 }
 
@@ -49,4 +49,10 @@ export const api = {
   createProduct: (input: { merchantId: string; name: string; priceUsdc: string; deliverable: string; description?: string }) =>
     post<Product>("/api/products", input),
   resolveAlert: (id: string, status: "approved" | "denied") => post(`/api/alerts/${id}/resolve`, { status }),
+
+  getWard: () => get<Ward | null>("/api/ward"),
+  checkWardJoin: () => get<Ward | null>("/api/ward/check-join"),
+  saveWard: (input: Ward) => post<Ward>("/api/ward", input),
+  onboardWard: (input: Ward) => post<{ ok: boolean; sid: string; ward: Ward }>("/api/ward/onboard", input),
+  getConfig: () => get<{ sandboxNumber: string; keyword: string; joinLink: string; configured: boolean }>("/api/config"),
 };

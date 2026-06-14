@@ -1,9 +1,9 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   ShieldCheck, Wallet, Copy, ArrowUpRight, CheckCircle2, ShieldAlert, Ban,
-  MessageCircle, Pencil, Loader2, Check,
+  MessageCircle, Pencil, Loader2, Check, Send,
 } from "lucide-react";
 import { toast } from "sonner";
 import { Header } from "@/components/dashboard/header";
@@ -14,7 +14,7 @@ import { Progress } from "@/components/ui/progress";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Dialog, DialogTrigger, DialogContent, DialogHeader, DialogTitle, DialogDescription, DialogFooter } from "@/components/ui/dialog";
-import { ward, BASESCAN, shortAddr, shortTx, type Bounds, type Alert, type ActivityEvent } from "@/lib/demo";
+import { BASESCAN, shortAddr, shortTx, type Bounds, type Alert, type ActivityEvent, type Ward } from "@/lib/demo";
 import { grantUsdcDelegation, persistGrant, DELEGATE, type Grant } from "@/lib/chain";
 import { api } from "@/lib/api";
 import { useWallet } from "@/components/dashboard/wallet-provider";
@@ -43,25 +43,37 @@ const KIND = {
   flagged: { icon: ShieldAlert, cls: "text-amber-600", chip: "bg-amber-50 text-amber-700" },
 } as const;
 
+function initials(name: string): string {
+  const parts = name.trim().split(/\s+/).filter(Boolean);
+  if (parts.length === 0) return "🙂";
+  return (parts[0][0] + (parts[1]?.[0] ?? "")).toUpperCase();
+}
+
 export default function GuardianPage() {
   const [granted, setGranted] = useState(false);
   const [bounds, setBounds] = useState<Bounds | null>(null);
   const [activity, setActivity] = useState<ActivityEvent[]>([]);
   const [alerts, setAlerts] = useState<Alert[]>([]);
   const [merchantList, setMerchantList] = useState<{ id: string; name: string }[]>([]);
-  const [open, setOpen] = useState(false);
-  const [step, setStep] = useState<"idle" | "connecting" | "signing" | "granted">("idle");
+  const [wardInfo, setWardInfo] = useState<Ward | null>(null);
+  const [joinLink, setJoinLink] = useState("");
   const [owner, setOwner] = useState<string | null>(null);
   const [guardianAddr, setGuardianAddr] = useState<string | null>(null);
   const [grant, setGrant] = useState<Grant | null>(null);
   const [draft, setDraft] = useState<Bounds>(DEFAULT_DRAFT);
+  const [wardForm, setWardForm] = useState<Ward>({ name: "", whatsapp: "" });
+  const [open, setOpen] = useState(false);
+  const [step, setStep] = useState<"idle" | "connecting" | "signing" | "granted">("idle");
+  const joinNotified = useRef(false);
   const wallet = useWallet();
 
-  // All data comes from the backend DB. No demo fallback.
+  // Everything comes from the backend DB — no dummy data.
   useEffect(() => {
     api.getActivity().then(setActivity).catch(() => toast.error("Couldn't load activity — is `npm run api` running on :4000?"));
     api.getAlerts().then(setAlerts).catch(() => {});
     api.getMerchants().then((ms) => setMerchantList(ms.map((m) => ({ id: m.id, name: m.name })))).catch(() => {});
+    api.getWard().then((w) => { if (w) { setWardInfo(w); setWardForm(w); if (w.joinedAt) joinNotified.current = true; } }).catch(() => {});
+    api.getConfig().then((c) => setJoinLink(c.joinLink)).catch(() => {});
     api.getGrant().then((g) => {
       if (!g?.grant) return;
       setGrant(g.grant as unknown as Grant);
@@ -72,12 +84,29 @@ export default function GuardianPage() {
     }).catch(() => {});
   }, []);
 
-  // Reflect a header-initiated connect in the delegation card.
+  // Reflect a header-initiated connect.
   useEffect(() => {
     if (!wallet.connection) return;
     setGuardianAddr(wallet.connection.smartAccountAddress);
     setOwner(wallet.connection.owner);
   }, [wallet.connection]);
+
+  // Poll for the ward's WhatsApp join → live status + a one-time notification.
+  // check-join also queries Twilio's Messages API, so the join code itself is
+  // detected (the webhook never receives it). Short-circuits once joined.
+  useEffect(() => {
+    const id = setInterval(() => {
+      api.checkWardJoin().then((w) => {
+        if (!w) return;
+        setWardInfo(w);
+        if (w.joinedAt && !joinNotified.current) {
+          joinNotified.current = true;
+          toast.success(`${w.name || "Your ward"} joined WhatsApp 🎉`, { description: "They're connected — the agent can help them now." });
+        }
+      }).catch(() => {});
+    }, 6000);
+    return () => clearInterval(id);
+  }, []);
 
   const spent = activity.filter((a) => a.kind === "purchase").reduce((s, a) => s + Number(a.amountUsdc ?? 0), 0);
   const cap = bounds ? Number(bounds.capUsdc) : 0;
@@ -91,33 +120,45 @@ export default function GuardianPage() {
     });
   }
 
-  async function connectAndGrant() {
+  function openSetup() {
+    setDraft(bounds ?? DEFAULT_DRAFT);
+    setWardForm(wardInfo ?? { name: "", whatsapp: "" });
+    setStep("idle");
+    setOpen(true);
+  }
+
+  // Single step: connect → sign delegation → save grant + ward → reveal the ward's join link.
+  async function runSetup() {
+    const name = wardForm.name.trim();
+    const whatsapp = wardForm.whatsapp.trim();
+    if (!whatsapp) { toast.error("Ward WhatsApp number is required (E.164, e.g. +9170…)"); return; }
+    if (!draft.capUsdc || Number(draft.capUsdc) <= 0) { toast.error("Set a monthly cap greater than 0"); return; }
+
     setStep("connecting");
     try {
-      // 1. Reuse the header connection, or connect now (Smart Accounts Kit builds the Hybrid SA).
       const conn = wallet.connection ?? (await wallet.connect());
       setOwner(conn.owner);
       setGuardianAddr(conn.smartAccountAddress);
 
-      // 2. Guardian signs the scoped USDC-transfer delegation in MetaMask (EIP-712 popup).
       setStep("signing");
-      const g = await grantUsdcDelegation(conn, draft.capUsdc);
+      const g = await grantUsdcDelegation(conn, draft.capUsdc); // MetaMask EIP-712 popup
+      await persistGrant(g, draft);                              // save grant + sync approvals
+      const ward = await api.saveWard({ name, whatsapp });       // save ward
 
-      // 3. Save to the DB (throws if the API is unreachable).
-      await persistGrant(g, draft);
+      if (!joinLink) { const cfg = await api.getConfig(); setJoinLink(cfg.joinLink); }
 
       setGrant(g);
       setBounds(draft);
+      setWardInfo(ward);
       setGranted(true);
       setStep("granted");
-      // Merchant approvals were synced server-side from the granted bounds.
       api.getMerchants().then((ms) => setMerchantList(ms.map((m) => ({ id: m.id, name: m.name })))).catch(() => {});
-      toast.success("Delegation granted", { description: `Scoped to $${draft.capUsdc} USDC — signed in MetaMask, saved to the database.` });
+      toast.success("Setup complete", { description: "Delegation granted and ward saved — share the WhatsApp link." });
     } catch (e) {
       setStep("idle");
       const err = e as { code?: number; message?: string };
       const rejected = err?.code === 4001 || /reject|denied/i.test(err?.message ?? "");
-      toast.error(rejected ? "Signature rejected in MetaMask" : (err?.message ?? "Grant failed"));
+      toast.error(rejected ? "Signature rejected in MetaMask" : (err?.message ?? "Setup failed"));
     }
   }
 
@@ -127,10 +168,10 @@ export default function GuardianPage() {
     toast[status === "approved" ? "success" : "message"](status === "approved" ? "Approved" : "Denied & dismissed");
   }
 
-  function openModal() {
-    setDraft(bounds ?? DEFAULT_DRAFT);
-    setStep("idle"); // always show the connect/grant button when opening
-    setOpen(true);
+  function copyLink() {
+    if (!joinLink) return;
+    navigator.clipboard?.writeText(joinLink);
+    toast.success("Join link copied", { description: "Send it to your ward — they tap it and press Send." });
   }
 
   return (
@@ -141,16 +182,16 @@ export default function GuardianPage() {
           <div>
             <h1 className="font-display text-4xl tracking-tight">Guardian Console</h1>
             <p className="mt-2 max-w-xl text-muted-foreground">
-              Scope a spending bound once. Your ward pays over WhatsApp — the agent can never cross it.
+              Set up your ward and scope their spending bound in one step. The agent can never cross it.
             </p>
           </div>
           <Dialog open={open} onOpenChange={setOpen}>
             <DialogTrigger asChild>
-              <Button onClick={openModal} size="lg">
-                <ShieldCheck className="h-4 w-4" /> {granted ? "Edit bounds & re-grant" : "Set bounds & grant"}
+              <Button onClick={openSetup} size="lg">
+                <ShieldCheck className="h-4 w-4" /> {granted ? "Edit setup" : "Set up & grant"}
               </Button>
             </DialogTrigger>
-            <GrantModal {...{ draft, setDraft, step, owner, grant, guardianAddr, merchantList, connectAndGrant, toggleMerchant, setOpen }} />
+            <SetupModal {...{ draft, setDraft, wardForm, setWardForm, step, owner, grant, guardianAddr, merchantList, joinLink, runSetup, toggleMerchant, copyLink, setOpen }} />
           </Dialog>
         </div>
 
@@ -160,13 +201,36 @@ export default function GuardianPage() {
             <CardHeader>
               <CardTitle className="text-base">Ward</CardTitle>
               <CardDescription>Interacts only over WhatsApp</CardDescription>
+              <CardAction><Button variant="ghost" size="sm" onClick={openSetup}>{wardInfo ? <><Pencil className="h-3.5 w-3.5" /> Edit</> : <><MessageCircle className="h-3.5 w-3.5" /> Set up</>}</Button></CardAction>
             </CardHeader>
-            <CardContent className="flex items-center gap-3">
-              <span className="grid h-12 w-12 place-items-center rounded-full bg-muted font-display text-lg">GJ</span>
-              <div>
-                <div className="font-medium">{ward.name}</div>
-                <div className="flex items-center gap-1.5 text-sm text-muted-foreground"><MessageCircle className="h-3.5 w-3.5" /> {ward.whatsapp}</div>
-              </div>
+            <CardContent>
+              {wardInfo ? (
+                <div className="space-y-3">
+                  <div className="flex items-center gap-3">
+                    <span className="grid h-12 w-12 place-items-center rounded-full bg-muted font-display text-lg">{initials(wardInfo.name)}</span>
+                    <div className="min-w-0">
+                      <div className="font-medium">{wardInfo.name || "Ward"}</div>
+                      <div className="flex items-center gap-1.5 text-sm text-muted-foreground"><MessageCircle className="h-3.5 w-3.5" /> {wardInfo.whatsapp}</div>
+                    </div>
+                  </div>
+                  {wardInfo.joinedAt ? (
+                    <Badge className="bg-emerald-50 text-emerald-700">
+                      <Check className="h-3 w-3" /> Connected · joined {new Date(wardInfo.joinedAt).toLocaleDateString(undefined, { month: "short", day: "numeric" })}
+                    </Badge>
+                  ) : (
+                    <div className="flex items-center gap-2">
+                      <Badge variant="secondary" className="bg-amber-50 text-amber-700"><Loader2 className="h-3 w-3 animate-spin" /> Waiting to join</Badge>
+                      {joinLink && (
+                        <button onClick={copyLink} className="inline-flex items-center gap-1.5 rounded-sm bg-muted px-2.5 py-1.5 text-xs hover:text-foreground">
+                          <Copy className="h-3.5 w-3.5" /> Copy join link
+                        </button>
+                      )}
+                    </div>
+                  )}
+                </div>
+              ) : (
+                <div className="text-sm text-muted-foreground">Not set up yet — add their name + WhatsApp number when you grant.</div>
+              )}
             </CardContent>
           </Card>
 
@@ -185,15 +249,10 @@ export default function GuardianPage() {
               <div className="flex items-center justify-between rounded-sm bg-muted px-3 py-2.5">
                 <span className="text-sm text-muted-foreground">Guardian smart account</span>
                 {guardianAddr ? (
-                  <button
-                    onClick={() => { navigator.clipboard?.writeText(guardianAddr); toast.success("Address copied"); }}
-                    className="inline-flex items-center gap-2 font-mono text-xs hover:text-foreground"
-                  >
+                  <button onClick={() => { navigator.clipboard?.writeText(guardianAddr); toast.success("Address copied"); }} className="inline-flex items-center gap-2 font-mono text-xs hover:text-foreground">
                     {shortAddr(guardianAddr)} <Copy className="h-3.5 w-3.5 opacity-60" />
                   </button>
-                ) : (
-                  <span className="text-xs text-muted-foreground">Connect MetaMask to view</span>
-                )}
+                ) : <span className="text-xs text-muted-foreground">Connect MetaMask to view</span>}
               </div>
               <div className="flex items-center justify-between rounded-sm bg-muted px-3 py-2.5">
                 <span className="text-sm text-muted-foreground">Delegate · 1Shot relayer target</span>
@@ -217,7 +276,7 @@ export default function GuardianPage() {
             <CardHeader>
               <CardTitle className="text-base">Bounds</CardTitle>
               <CardDescription>Enforced on-chain by caveat — out-of-scope reverts</CardDescription>
-              <CardAction><Button variant="ghost" size="sm" onClick={openModal}><Pencil className="h-3.5 w-3.5" /> {granted ? "Edit" : "Set"}</Button></CardAction>
+              <CardAction><Button variant="ghost" size="sm" onClick={openSetup}><Pencil className="h-3.5 w-3.5" /> {granted ? "Edit" : "Set"}</Button></CardAction>
             </CardHeader>
             {bounds ? (
               <CardContent className="grid grid-cols-2 gap-4 text-sm">
@@ -234,9 +293,7 @@ export default function GuardianPage() {
                 <div className="col-span-2"><div className="text-muted-foreground">Expires</div><div>{new Date(bounds.expiresAt).toLocaleDateString(undefined, { month: "long", day: "numeric", year: "numeric" })}</div></div>
               </CardContent>
             ) : (
-              <CardContent className="text-sm text-muted-foreground">
-                No bound set yet. Connect MetaMask and grant a scoped delegation to begin.
-              </CardContent>
+              <CardContent className="text-sm text-muted-foreground">No bound set yet. Connect MetaMask and grant to begin.</CardContent>
             )}
           </Card>
 
@@ -310,64 +367,105 @@ export default function GuardianPage() {
   );
 }
 
-function GrantModal({ draft, setDraft, step, owner, grant, guardianAddr, merchantList, connectAndGrant, toggleMerchant, setOpen }: {
-  draft: Bounds; setDraft: (b: Bounds) => void; step: string; owner: string | null;
-  grant: Grant | null; guardianAddr: string | null; merchantList: { id: string; name: string }[];
-  connectAndGrant: () => void; toggleMerchant: (id: string, name: string) => void; setOpen: (b: boolean) => void;
+function SetupModal({ draft, setDraft, wardForm, setWardForm, step, owner, grant, guardianAddr, merchantList, joinLink, runSetup, toggleMerchant, copyLink, setOpen }: {
+  draft: Bounds; setDraft: (b: Bounds) => void; wardForm: Ward; setWardForm: (w: Ward) => void;
+  step: string; owner: string | null; grant: Grant | null; guardianAddr: string | null;
+  merchantList: { id: string; name: string }[]; joinLink: string;
+  runSetup: () => void; toggleMerchant: (id: string, name: string) => void; copyLink: () => void; setOpen: (b: boolean) => void;
 }) {
   const busy = step === "connecting" || step === "signing";
+
+  if (step === "granted") {
+    return (
+      <DialogContent className="sm:max-w-lg">
+        <DialogHeader>
+          <DialogTitle className="flex items-center gap-2"><Check className="h-5 w-5 text-emerald-600" /> Setup complete</DialogTitle>
+          <DialogDescription>Delegation granted{owner ? ` by ${shortAddr(owner)}` : ""} and ward saved. One last step:</DialogDescription>
+        </DialogHeader>
+
+        <div className="rounded-sm bg-emerald-50 p-3 text-sm text-emerald-800">
+          <div className="space-y-1 font-mono text-xs text-emerald-700">
+            {guardianAddr && <div className="flex justify-between gap-2"><span>smart account</span><span>{shortAddr(guardianAddr)}</span></div>}
+            {grant && <div className="flex justify-between gap-2"><span>signature</span><span>{shortTx(grant.signature)}</span></div>}
+            <div className="flex justify-between gap-2"><span>cap</span><span>${draft.capUsdc} USDC</span></div>
+          </div>
+        </div>
+
+        <div className="rounded-sm border border-border p-3">
+          <div className="flex items-center gap-2 text-sm font-medium"><Send className="h-4 w-4" /> Send {wardForm.name || "your ward"} their WhatsApp link</div>
+          <p className="mt-1 text-xs text-muted-foreground">They open it, press <span className="font-medium text-foreground">Send</span> to join, then send one more message (e.g. &quot;hi&quot;) — the card flips to <span className="font-medium text-foreground">Connected</span> and the agent can help.</p>
+          {joinLink ? (
+            <>
+              <div className="mt-3 flex items-center gap-2">
+                <Input readOnly value={joinLink} className="bg-background font-mono text-xs" onFocus={(e) => e.currentTarget.select()} />
+                <Button type="button" variant="outline" size="icon" onClick={copyLink}><Copy className="h-4 w-4" /></Button>
+              </div>
+              <a href={joinLink} target="_blank" rel="noreferrer" className="mt-2 inline-flex items-center gap-1.5 text-sm font-medium underline-offset-4 hover:underline">
+                <Send className="h-3.5 w-3.5" /> Open in WhatsApp
+              </a>
+            </>
+          ) : (
+            <p className="mt-2 text-xs text-amber-700">Set <span className="font-mono">TWILIO_SANDBOX_KEYWORD</span> in .env to generate the join link.</p>
+          )}
+        </div>
+
+        <DialogFooter><Button className="w-full" onClick={() => setOpen(false)}>Done</Button></DialogFooter>
+      </DialogContent>
+    );
+  }
+
   return (
     <DialogContent className="sm:max-w-lg">
       <DialogHeader>
-        <DialogTitle>Set bounds &amp; grant</DialogTitle>
-        <DialogDescription>Define the limit, then sign one delegation in MetaMask. The agent acts only within it.</DialogDescription>
+        <DialogTitle>Set up &amp; grant</DialogTitle>
+        <DialogDescription>Add your ward, set the bound, and sign one delegation — all in one step.</DialogDescription>
       </DialogHeader>
 
-      <div className="grid gap-4 py-1">
-        <div className="grid grid-cols-2 gap-4">
-          <div className="grid gap-2"><Label htmlFor="cap">Monthly cap (USDC)</Label><Input id="cap" value={draft.capUsdc} onChange={(e) => setDraft({ ...draft, capUsdc: e.target.value })} /></div>
-          <div className="grid gap-2"><Label htmlFor="tx">Per-transaction (USDC)</Label><Input id="tx" value={draft.perTxLimitUsdc} onChange={(e) => setDraft({ ...draft, perTxLimitUsdc: e.target.value })} /></div>
+      <div className="grid gap-5 py-1">
+        {/* ward */}
+        <div className="grid gap-3">
+          <div className="text-xs font-medium uppercase tracking-wide text-muted-foreground">Ward</div>
+          <div className="grid grid-cols-2 gap-4">
+            <div className="grid gap-2"><Label htmlFor="wn">Name</Label><Input id="wn" placeholder="Grandma Jo" value={wardForm.name} onChange={(e) => setWardForm({ ...wardForm, name: e.target.value })} /></div>
+            <div className="grid gap-2"><Label htmlFor="ww">WhatsApp</Label><Input id="ww" className="font-mono" placeholder="+9170…" value={wardForm.whatsapp} onChange={(e) => setWardForm({ ...wardForm, whatsapp: e.target.value })} /></div>
+          </div>
         </div>
-        <div className="grid gap-2">
-          <Label>Approved merchants</Label>
-          {merchantList.length === 0 ? (
-            <p className="text-xs text-muted-foreground">No merchants yet — add one in the Seller Studio first.</p>
-          ) : (
-            <div className="flex flex-wrap gap-2">
-              {merchantList.map(({ id, name }) => {
-                const on = draft.approvedMerchants.some((m) => m.id === id);
-                return (
-                  <button key={id} type="button" onClick={() => toggleMerchant(id, name)}
-                    className={`rounded-sm border px-3 py-1.5 text-sm transition-colors ${on ? "border-primary bg-primary text-primary-foreground" : "border-border text-muted-foreground hover:bg-muted"}`}>
-                    {name}
-                  </button>
-                );
-              })}
-            </div>
-          )}
+
+        {/* bounds */}
+        <div className="grid gap-3 border-t border-border pt-4">
+          <div className="text-xs font-medium uppercase tracking-wide text-muted-foreground">Spending bound</div>
+          <div className="grid grid-cols-2 gap-4">
+            <div className="grid gap-2"><Label htmlFor="cap">Monthly cap (USDC)</Label><Input id="cap" value={draft.capUsdc} onChange={(e) => setDraft({ ...draft, capUsdc: e.target.value })} /></div>
+            <div className="grid gap-2"><Label htmlFor="tx">Per-transaction (USDC)</Label><Input id="tx" value={draft.perTxLimitUsdc} onChange={(e) => setDraft({ ...draft, perTxLimitUsdc: e.target.value })} /></div>
+          </div>
+          <div className="grid gap-2">
+            <Label>Approved merchants</Label>
+            {merchantList.length === 0 ? (
+              <p className="text-xs text-muted-foreground">No merchants yet — add one in the Seller Studio first.</p>
+            ) : (
+              <div className="flex flex-wrap gap-2">
+                {merchantList.map(({ id, name }) => {
+                  const on = draft.approvedMerchants.some((m) => m.id === id);
+                  return (
+                    <button key={id} type="button" onClick={() => toggleMerchant(id, name)}
+                      className={`rounded-sm border px-3 py-1.5 text-sm transition-colors ${on ? "border-primary bg-primary text-primary-foreground" : "border-border text-muted-foreground hover:bg-muted"}`}>
+                      {name}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+          </div>
         </div>
       </div>
 
       <DialogFooter className="flex-col gap-2 sm:flex-col">
-        {step === "granted" ? (
-          <div className="w-full rounded-sm bg-emerald-50 p-3 text-sm text-emerald-800">
-            <div className="flex items-center gap-2 font-medium"><Check className="h-4 w-4" /> Delegation granted{owner ? ` by ${shortAddr(owner)}` : ""}.</div>
-            <div className="mt-2 space-y-1 font-mono text-xs text-emerald-700">
-              {guardianAddr && <div className="flex justify-between gap-2"><span>smart account</span><span>{shortAddr(guardianAddr)}</span></div>}
-              {grant && <div className="flex justify-between gap-2"><span>signature</span><span>{shortTx(grant.signature)}</span></div>}
-              <div className="flex justify-between gap-2"><span>cap</span><span>${draft.capUsdc} USDC</span></div>
-            </div>
-            <p className="mt-2 text-emerald-700">Signed in MetaMask, saved to the database, enforced on-chain by the caveat.</p>
-            <Button className="mt-3 w-full" onClick={() => setOpen(false)}>Done</Button>
-          </div>
-        ) : (
-          <Button className="w-full" size="lg" disabled={busy} onClick={connectAndGrant}>
-            {step === "connecting" && <><Loader2 className="h-4 w-4 animate-spin" /> Connecting MetaMask…</>}
-            {step === "signing" && <><Loader2 className="h-4 w-4 animate-spin" /> Confirm in MetaMask…</>}
-            {step === "idle" && <><Wallet className="h-4 w-4" /> Connect MetaMask &amp; grant</>}
-          </Button>
-        )}
-        <p className="text-center text-xs text-muted-foreground">Signed with the MetaMask Smart Accounts Kit. Your key never leaves the wallet.</p>
+        <Button className="w-full" size="lg" disabled={busy} onClick={runSetup}>
+          {step === "connecting" && <><Loader2 className="h-4 w-4 animate-spin" /> Connecting MetaMask…</>}
+          {step === "signing" && <><Loader2 className="h-4 w-4 animate-spin" /> Confirm in MetaMask…</>}
+          {step === "idle" && <><Wallet className="h-4 w-4" /> Connect MetaMask &amp; grant</>}
+        </Button>
+        <p className="text-center text-xs text-muted-foreground">Signs one ERC-7710 delegation with the MetaMask Smart Accounts Kit. Your key never leaves the wallet.</p>
       </DialogFooter>
     </DialogContent>
   );

@@ -3,6 +3,7 @@ import { checkPurchase } from '../bounds/check.js';
 import type { PurchaseBounds, PurchaseContext } from '../bounds/types.js';
 import type { ListingStore } from '../marketplace/types.js';
 import { payForListing, type PaidResult } from './pay.js';
+import type { StoredGrant } from './storedGrantProvider.js';
 
 export interface PurchaseResult {
   ok: boolean;
@@ -24,7 +25,9 @@ export async function purchase(opts: {
   qty: number;
   bounds: PurchaseBounds;
   ctx: PurchaseContext;
-  buyer: MetaMaskSmartAccount;
+  /** Preferred: the guardian's stored delegation. Or a key-holding buyer account (e2e/legacy). */
+  grant?: StoredGrant;
+  buyer?: MetaMaskSmartAccount;
 }): Promise<PurchaseResult> {
   const listing = opts.store.get(opts.listingId);
   if (!listing) return { ok: false, reason: 'unknown listing' };
@@ -34,6 +37,9 @@ export async function purchase(opts: {
     return { ok: false, reason: decision.reason, totalUsdc: decision.totalUsdc, listingName: listing.name };
   }
 
-  const paid = await payForListing(opts.baseUrl, listing, opts.buyer);
+  const payer = opts.grant ? { grant: opts.grant } : opts.buyer ? { buyer: opts.buyer } : null;
+  if (!payer) return { ok: false, reason: 'no payer (no grant or buyer account)' };
+
+  const paid = await payForListing(opts.baseUrl, listing, payer);
   return { ok: true, totalUsdc: decision.totalUsdc, listingName: listing.name, paid };
 }

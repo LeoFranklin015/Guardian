@@ -1,9 +1,13 @@
 import type { MetaMaskSmartAccount } from '@metamask/smart-accounts-kit';
 import { x402Erc7710Client } from '@metamask/x402';
 import { createOneShotDelegationProvider } from './oneshotDelegationProvider.js';
+import { createStoredGrantProvider, type StoredGrant } from './storedGrantProvider.js';
 import { x402Client, x402HTTPClient } from '@x402/core/client';
 import { wrapFetchWithPayment, decodePaymentResponseHeader } from '@x402/fetch';
 import type { Listing } from '../marketplace/types.js';
+
+/** Who funds the purchase: the guardian's stored grant (preferred) or a key-holding buyer account. */
+export type Payer = { grant: StoredGrant } | { buyer: MetaMaskSmartAccount };
 
 export interface PaidResult {
   deliverable: string;
@@ -21,10 +25,13 @@ export interface PaidResult {
 export async function payForListing(
   baseUrl: string,
   listing: Listing,
-  buyer: MetaMaskSmartAccount,
+  payer: Payer,
 ): Promise<PaidResult> {
+  const delegationProvider = 'grant' in payer
+    ? createStoredGrantProvider(payer.grant)
+    : createOneShotDelegationProvider(payer.buyer);
   const erc7710Client = new x402Erc7710Client({
-    delegationProvider: createOneShotDelegationProvider(buyer) as never,
+    delegationProvider: delegationProvider as never,
   });
   const coreClient = new x402Client().register('eip155:*', erc7710Client);
   const httpClient = new x402HTTPClient(coreClient);

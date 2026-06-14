@@ -4,6 +4,8 @@ import type { AppConfig } from './config.js';
 import { validateTwilioSignature } from './twilio/validateSignature.js';
 import { parseInboundMessage } from './twilio/parseInbound.js';
 import { mountSeller } from './seller/server.js';
+import { createApiRouter } from './api/router.js';
+import { buildJoinLink } from './api/onboard.js';
 import type { ListingStore } from './marketplace/types.js';
 import type { InboundMessage } from './twilio/types.js';
 
@@ -25,6 +27,11 @@ export function createApp(config: AppConfig, deps: ServerDeps) {
 
   app.use(express.urlencoded({ extended: false }));
   app.get('/health', (_req, res) => res.json({ status: 'ok' }));
+
+  // Dashboard API (Mongo-backed) mounted on the SAME server, so one process +
+  // one tunnel serves both Twilio inbound and the dashboard's data.
+  app.get('/api/config', (_req, res) => res.json(buildJoinLink()));
+  app.use('/api', createApiRouter());
 
   app.post('/twilio/inbound', async (req, res) => {
     const params = (req.body ?? {}) as Record<string, string>;

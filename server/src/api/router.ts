@@ -1,6 +1,7 @@
 import express, { type Request, type Response, type NextFunction, type RequestHandler } from 'express';
 import { getDb } from '../db/mongo.js';
-import { seedIfEmpty } from './seed.js';
+import { sendWardIntro, type Ward } from './onboard.js';
+import { checkWardJoinedViaTwilio } from './twilioJoin.js';
 
 const NO_ID = { projection: { _id: 0 } } as const;
 
@@ -17,14 +18,10 @@ export function createApiRouter() {
   const r = express.Router();
   r.use(express.json());
 
-  // Ensure the DB is reachable + seeded before handling any route.
-  // (Middleware must call next() — the `h` wrapper is only for response-sending handlers.)
-  let seeded = false;
+  // Ensure the DB is reachable before handling any route. No seeding — the database
+  // starts empty and is populated entirely through the dashboard (zero dummy data).
   r.use((_req, _res, next) => {
-    getDb()
-      .then((db) => (seeded ? undefined : seedIfEmpty(db).then(() => { seeded = true; })))
-      .then(() => next())
-      .catch(next);
+    getDb().then(() => next()).catch(next);
   });
 
   // ── Merchants ───────────────────────────────────────────────────────────────
@@ -86,6 +83,62 @@ export function createApiRouter() {
     const approvedIds: string[] = Array.isArray(bounds?.approvedMerchants) ? bounds.approvedMerchants.map((m: { id: string }) => m.id) : [];
     await db.collection('merchants').updateMany({}, [{ $set: { approved: { $in: ['$id', approvedIds] } } }]);
     res.status(201).json({ ok: true, guardianSmartAccount: grant.guardianSmartAccount });
+  }));
+
+  // ── Ward (WhatsApp onboarding) ────────────────────────────────────────────────
+  r.get('/ward', h(async (_req, res) => {
+    const db = await getDb();
+    res.json(await db.collection('ward').findOne({}, NO_ID));
+  }));
+
+  // Poll Twilio's Messages API to catch a sandbox join the webhook never receives.
+  r.get('/ward/check-join', h(async (_req, res) => {
+    res.json(await checkWardJoinedViaTwilio());
+  }));
+
+  r.post('/ward', h(async (req, res) => {
+    const { name, whatsapp } = req.body ?? {};
+    if (!whatsapp) { res.status(400).json({ error: 'whatsapp number is required' }); return; }
+    const ward: Ward = { name: name ?? '', whatsapp };
+    const db = await getDb();
+    // Stamp setupAt + clear any prior join, so only messages sent AFTER this
+    // setup count as a join (a stale "join" from earlier won't auto-connect).
+    await db.collection('ward').updateOne(
+      {},
+      { $set: { ...ward, setupAt: new Date().toISOString() }, $unset: { joinedAt: '' } },
+      { upsert: true },
+    );
+    res.json(ward);
+  }));
+
+  // Mark the ward joined (set on first inbound WhatsApp msg by the agent; also callable for testing).
+  r.post('/ward/joined', h(async (_req, res) => {
+    const db = await getDb();
+    const ward = await db.collection('ward').findOne({}, NO_ID);
+    if (!ward?.whatsapp) { res.status(400).json({ error: 'No ward set up.' }); return; }
+    const joinedAt = ward.joinedAt ?? new Date().toISOString();
+    await db.collection('ward').updateOne({}, { $set: { joinedAt } });
+    res.json({ ...ward, joinedAt });
+  }));
+
+  // Send (or re-send) the WhatsApp intro. Persists the ward if name/number provided.
+  r.post('/ward/onboard', h(async (req, res) => {
+    const db = await getDb();
+    let ward: Ward | null;
+    if (req.body?.whatsapp) {
+      ward = { name: req.body.name ?? '', whatsapp: req.body.whatsapp };
+      await db.collection('ward').updateOne({}, { $set: ward }, { upsert: true });
+    } else {
+      ward = (await db.collection('ward').findOne({}, NO_ID)) as Ward | null;
+    }
+    if (!ward?.whatsapp) { res.status(400).json({ error: 'No ward set up — provide a WhatsApp number first.' }); return; }
+    try {
+      const sid = await sendWardIntro(ward);
+      res.json({ ok: true, sid, ward });
+    } catch (e) {
+      // Twilio sandbox requires the ward to have joined first — surface the real reason.
+      res.status(502).json({ error: (e as Error).message });
+    }
   }));
 
   // ── Activity / sales / alerts ─────────────────────────────────────────────────

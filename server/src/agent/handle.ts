@@ -2,6 +2,8 @@ import type { MetaMaskSmartAccount } from '@metamask/smart-accounts-kit';
 import type { InboundMessage } from '../twilio/types.js';
 import type { ListingStore } from '../marketplace/types.js';
 import type { PurchaseBounds } from '../bounds/types.js';
+import type { StoredGrant } from '../buyer/storedGrantProvider.js';
+import type { AgentEvent } from '../db/activity.js';
 import { downloadMedia } from '../twilio/downloadMedia.js';
 import { transcribeAudio } from '../venice/transcribe.js';
 import { resolveIntent } from '../venice/reason.js';
@@ -11,12 +13,16 @@ import { purchase } from '../buyer/purchase.js';
 export interface AgentDeps {
   store: ListingStore;
   bounds: PurchaseBounds;
-  buyer: MetaMaskSmartAccount;
+  /** Preferred payer: the guardian's stored delegation. Or a key-holding buyer (e2e/legacy). */
+  grant?: StoredGrant;
+  buyer?: MetaMaskSmartAccount;
   /** Where the agent reaches the x402 seller (its own server). */
   baseUrl: string;
   twilio: { accountSid: string; authToken: string };
   /** USDC spent so far against the bound (budget ledger). '0' until a ledger exists. */
   spentUsdc?: () => string;
+  /** Persist a structured event for the dashboard's Activity feed. */
+  recordEvent?: (e: AgentEvent) => void;
 }
 
 /**
@@ -53,21 +59,41 @@ export async function handleWardMessage(message: InboundMessage, deps: AgentDeps
   const scam = screenForScam(text, listing, deps.bounds);
   if (scam.flagged) {
     console.warn('scam/anomaly flagged', { from: message.from, reasons: scam.reasons });
+    deps.recordEvent?.({ kind: 'flagged', title: `Flagged: ${listing.name}`, detail: `"${text}"`, reason: scam.reasons.join('; ') });
     return { reply: `⚠️ I can't do that — ${scam.reasons.join('; ')}. I've flagged it to your guardian for safety.` };
   }
 
-  // 4) Bound check + canonical x402 + 1Shot purchase.
-  const result = await purchase({
-    store: deps.store,
-    baseUrl: deps.baseUrl,
-    listingId: listing.id,
-    qty: intent.qty,
-    bounds: deps.bounds,
-    ctx: { spentUsdc: deps.spentUsdc?.() ?? '0', now: Date.now() },
-    buyer: deps.buyer,
-  });
-  if (!result.ok) return { reply: `Sorry, I can't — ${result.reason}.` };
+  // 4) Bound check + canonical x402 + 1Shot purchase (paid via the guardian's grant).
+  let result;
+  try {
+    result = await purchase({
+      store: deps.store,
+      baseUrl: deps.baseUrl,
+      listingId: listing.id,
+      qty: intent.qty,
+      bounds: deps.bounds,
+      ctx: { spentUsdc: deps.spentUsdc?.() ?? '0', now: Date.now() },
+      grant: deps.grant,
+      buyer: deps.buyer,
+    });
+  } catch (err) {
+    console.error('purchase failed', err);
+    return { reply: `Sorry, the payment didn't go through — ${(err as Error).message}` };
+  }
 
+  if (!result.ok) {
+    deps.recordEvent?.({ kind: 'refused', title: `Refused: ${listing.name}`, detail: listing.sellerName, reason: result.reason });
+    return { reply: `Sorry, I can't — ${result.reason}.` };
+  }
+
+  const txHash = result.paid?.settlement?.transaction;
+  deps.recordEvent?.({
+    kind: 'purchase',
+    title: listing.name,
+    detail: `${listing.sellerName}${result.paid?.deliverable ? ` · ${result.paid.deliverable}` : ''}`,
+    amountUsdc: result.totalUsdc,
+    txHash,
+  });
   const code = result.paid?.deliverable ? ` Your code: ${result.paid.deliverable}.` : '';
   return { reply: `✅ Paid ${result.totalUsdc} USDC for ${listing.name} from ${listing.sellerName}.${code}` };
 }

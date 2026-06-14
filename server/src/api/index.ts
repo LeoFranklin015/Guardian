@@ -1,6 +1,7 @@
 import express from 'express';
 import cors from 'cors';
 import { createApiRouter } from './router.js';
+import { buildJoinLink } from './onboard.js';
 import { getDb, closeDb } from '../db/mongo.js';
 
 /**
@@ -12,6 +13,8 @@ const app = express();
 app.use(cors()); // dev: allow the Next dashboard origin
 
 app.get('/health', (_req, res) => res.json({ status: 'ok' }));
+// Sandbox join link config — no DB needed, so mounted before the /api router.
+app.get('/api/config', (_req, res) => res.json(buildJoinLink()));
 app.use('/api', createApiRouter());
 
 const port = Number.parseInt(process.env.API_PORT ?? '4000', 10) || 4000;
