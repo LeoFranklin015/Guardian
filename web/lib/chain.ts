@@ -127,7 +127,7 @@ export async function grantUsdcDelegation(conn: Connection, capUsdc: string, pay
           tokenAddress: USDC,
           periodAmount: maxAmount,
           periodDuration: PERIOD_DURATION,
-          justification: "Aegis ward spending budget",
+          justification: "Guardian ward spending budget",
         },
       },
     },
@@ -153,7 +153,7 @@ export async function grantUsdcDelegation(conn: Connection, capUsdc: string, pay
 /** Persist the signed grant to the backend, linked to the ward it's for. Throws on failure. */
 export async function persistGrant(grant: Grant, bounds: unknown, ward?: string): Promise<void> {
   try {
-    localStorage.setItem("aegis.grant", JSON.stringify({ grant, bounds, ward }));
+    localStorage.setItem("guardian.grant", JSON.stringify({ grant, bounds, ward }));
   } catch { /* ignore quota/SSR */ }
   if (!API_BASE) throw new Error("NEXT_PUBLIC_API_BASE is not set — cannot save the grant to the database.");
   const res = await fetch(`${API_BASE}/api/grant`, {

@@ -23,7 +23,7 @@ const jetbrainsMono = JetBrains_Mono({
 });
 
 export const metadata: Metadata = {
-  title: 'Aegis — Bounded agent payments',
+  title: 'Guardian — Bounded agent payments',
   description: 'A guardian scopes an on-chain delegation once; their ward pays bills and shops over WhatsApp, and the agent cannot spend outside the bound.',
 }
 

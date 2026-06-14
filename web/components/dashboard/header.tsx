@@ -39,7 +39,7 @@ export function Header() {
           <span className="grid h-7 w-7 place-items-center rounded-sm bg-primary text-primary-foreground">
             <Shield className="h-4 w-4" strokeWidth={2.5} />
           </span>
-          <span className="font-display text-xl tracking-tight">Aegis</span>
+          <span className="font-display text-xl tracking-tight">Guardian</span>
         </Link>
 
         <nav className="flex items-center gap-1">

@@ -5,6 +5,8 @@ import { createTwilioClient, sendWhatsAppMessage } from './twilio/client.js';
 import { handleWardMessage } from './agent/handle.js';
 import { enqueue } from './agent/queue.js';
 import { loadSpentUsdc, loadWardBudget, budgetReply } from './agent/budget.js';
+import { synthesizeSpeech } from './venice/tts.js';
+import { putMedia } from './media/store.js';
 import { markWardJoined } from './db/ward.js';
 import { wardIntroMessage } from './api/onboard.js';
 import { loadCatalogFromMongo, loadActiveGrant } from './db/catalog.js';
@@ -14,6 +16,24 @@ const config = loadConfig();
 const twilioClient = createTwilioClient(config);
 const sendReply = (to: string, body: string) =>
   sendWhatsAppMessage(twilioClient, { to, from: config.twilio.whatsappFrom, body }).catch((e) => console.error('outbound send failed', (e as Error).message));
+
+// Voice-in → voice-out: speak the reply with Venice TTS and send it as a WhatsApp
+// voice note (Twilio fetches the mp3 from our /media route via the tunnel). Falls
+// back to text if TTS, hosting, or PUBLIC_URL is unavailable — never blocks the reply.
+const sendVoiceReply = async (to: string, body: string) => {
+  try {
+    if (!config.publicUrl) throw new Error('no PUBLIC_URL for media hosting');
+    // Strip emojis from the spoken text (TTS mispronounces them); keep them in the caption.
+    const spoken = body.replace(/[\p{Extended_Pictographic}️]/gu, '').replace(/\s{2,}/g, ' ').trim();
+    const mp3 = await synthesizeSpeech(spoken, { voice: 'CalmWoman' });
+    const id = putMedia(mp3, 'audio/mpeg');
+    const url = `${config.publicUrl}/media/${id}`;
+    await sendWhatsAppMessage(twilioClient, { to, from: config.twilio.whatsappFrom, body, mediaUrl: [url] });
+  } catch (e) {
+    console.error('voice reply failed — falling back to text:', (e as Error).message);
+    await sendReply(to, body);
+  }
+};
 
 // Catalog comes from the dashboard's Mongo (merchants + products). No dummy data.
 const store = createMemoryListingStore();
@@ -27,7 +47,7 @@ try {
 
 const baseUrl = `http://127.0.0.1:${config.port}`;
 
-// A pure greeting / "what is this?" / help message — explain what Aegis is,
+// A pure greeting / "what is this?" / help message — explain what Guardian is,
 // rather than trying to match it to a product. Only consulted for text-only
 // messages (a photo or voice note is always an actionable request).
 function isGreetingOrHelp(body: string): boolean {
@@ -61,7 +81,7 @@ const app = createApp(config, {
 
     // Fast paths (no on-chain work) — reply inline via TwiML, instantly:
     //  • the sandbox "join <code>" handshake, or
-    //  • a greeting / "what is this?" → explain what Aegis is.
+    //  • a greeting / "what is this?" → explain what Guardian is.
     if (textOnly && (/^join\b/i.test(body) || isGreetingOrHelp(body))) {
       return { reply: wardIntroMessage(ward?.name ?? '') };
     }
@@ -69,7 +89,7 @@ const app = createApp(config, {
     // Per-ward: the grant for THIS ward's number supplies the bound + on-chain payer.
     const active = await loadActiveGrant(message.from).catch(() => null);
     if (!active) {
-      return { reply: "I'm not set up yet — please ask your family to finish setup (connect a wallet and grant a budget) in the Aegis dashboard." };
+      return { reply: "I'm not set up yet — please ask your family to finish setup (connect a wallet and grant a budget) in the Guardian dashboard." };
     }
 
     // Budget / "how much do I have left?" — fetch the live cap, spend, and on-chain
@@ -103,7 +123,10 @@ const app = createApp(config, {
           spentUsdc: () => String(spent),
           recordEvent: (e) => { void recordActivity({ ...e, guardian: active.guardian, ward: message.from }); },
         });
-        await sendReply(message.from, reply);
+        // If the ward sent a voice note, reply by voice (Venice TTS); otherwise text.
+        const wasVoice = message.media.some((m) => m.contentType.startsWith('audio/'));
+        if (wasVoice) await sendVoiceReply(message.from, reply);
+        else await sendReply(message.from, reply);
       } catch (err) {
         console.error('queued handling failed', err);
         await sendReply(message.from, "Sorry — something went wrong handling that. Please try again.");

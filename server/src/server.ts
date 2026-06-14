@@ -6,6 +6,7 @@ import { parseInboundMessage } from './twilio/parseInbound.js';
 import { mountSeller } from './seller/server.js';
 import { createApiRouter } from './api/router.js';
 import { buildJoinLink } from './api/onboard.js';
+import { getMedia } from './media/store.js';
 import type { ListingStore } from './marketplace/types.js';
 import type { InboundMessage } from './twilio/types.js';
 
@@ -31,6 +32,16 @@ export function createApp(config: AppConfig, deps: ServerDeps) {
 
   app.use(express.urlencoded({ extended: false }));
   app.get('/health', (_req, res) => res.json({ status: 'ok' }));
+
+  // Serves generated TTS clips so Twilio can fetch them as outbound WhatsApp media.
+  app.get('/media/:id', (req, res) => {
+    const item = getMedia(req.params.id);
+    if (!item) {
+      res.status(404).send('not found');
+      return;
+    }
+    res.type(item.contentType).send(item.buffer);
+  });
 
   // Dashboard API (Mongo-backed) mounted on the SAME server, so one process +
   // one tunnel serves both Twilio inbound and the dashboard's data.

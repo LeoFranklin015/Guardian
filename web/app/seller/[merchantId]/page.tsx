@@ -16,7 +16,7 @@ import { Dialog, DialogTrigger, DialogContent, DialogHeader, DialogTitle, Dialog
 import { api } from "@/lib/api";
 import { BASESCAN, shortAddr, shortTx, type Merchant, type Product, type ActivityEvent } from "@/lib/demo";
 
-const ENDPOINT_BASE = "https://agent.aegis.app";
+const ENDPOINT_BASE = "https://agent.guardian.app";
 
 function Stat({ icon: Icon, label, value }: { icon: React.ElementType; label: string; value: string }) {
   return (

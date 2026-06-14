@@ -8,7 +8,7 @@ export async function synthesizeSpeech(text: string, opts: { model?: string; voi
     body: JSON.stringify({
       model: opts.model ?? 'tts-minimax-speech-02-hd',
       input: text,
-      voice: opts.voice ?? 'Friendly_Person',
+      voice: opts.voice ?? 'CalmWoman', // valid minimax voice; warm + clear for an elderly ward
       response_format: 'mp3',
     }),
   });
