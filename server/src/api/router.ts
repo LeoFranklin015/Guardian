@@ -4,6 +4,7 @@ import { sendWardIntro, type Ward } from './onboard.js';
 import { checkWardJoinedViaTwilio } from './twilioJoin.js';
 
 const NO_ID = { projection: { _id: 0 } } as const;
+const last10 = (s: string) => (s ?? '').replace(/\D/g, '').slice(-10); // per-ward key
 
 /** Wrap an async handler so rejections become a JSON 500 instead of hanging. */
 const h = (fn: (req: Request, res: Response) => Promise<unknown>): RequestHandler =>
@@ -64,60 +65,76 @@ export function createApiRouter() {
     res.status(201).json(product);
   }));
 
-  // ── Grant (the guardian's signed delegation + bounds) ─────────────────────────
-  r.get('/grant', h(async (_req, res) => {
+  // ── Grant (per ward: the guardian's signed delegation + bounds) ───────────────
+  // ?whatsapp= → the grant for that ward; otherwise the most recent grant.
+  r.get('/grant', h(async (req, res) => {
     const db = await getDb();
-    const [latest] = await db.collection('grants').find({}, NO_ID).sort({ 'grant.signedAt': -1 }).limit(1).toArray();
+    const wa = req.query.whatsapp ? String(req.query.whatsapp) : '';
+    const filter = wa ? { wardDigits: last10(wa) } : {};
+    const [latest] = await db.collection('grants').find(filter, NO_ID).sort({ 'grant.signedAt': -1 }).limit(1).toArray();
     res.json(latest ?? null);
   }));
 
   r.post('/grant', h(async (req, res) => {
-    const { grant, bounds } = req.body ?? {};
+    const { grant, bounds, ward } = req.body ?? {};
     if (!grant?.permissionContext || !grant?.guardianSmartAccount) {
       res.status(400).json({ error: 'grant.permissionContext and grant.guardianSmartAccount are required' });
       return;
     }
     const db = await getDb();
-    await db.collection('grants').insertOne({ grant, bounds, ingestedAt: new Date() });
+    const wardDigits = ward ? last10(String(ward)) : undefined; // links the grant to this ward
+    await db.collection('grants').insertOne({ grant, bounds, ward: ward ?? null, wardDigits, ingestedAt: new Date() });
     // Sync merchant approvals from the granted bounds.
     const approvedIds: string[] = Array.isArray(bounds?.approvedMerchants) ? bounds.approvedMerchants.map((m: { id: string }) => m.id) : [];
     await db.collection('merchants').updateMany({}, [{ $set: { approved: { $in: ['$id', approvedIds] } } }]);
-    res.status(201).json({ ok: true, guardianSmartAccount: grant.guardianSmartAccount });
+    res.status(201).json({ ok: true, guardianSmartAccount: grant.guardianSmartAccount, ward: ward ?? null });
   }));
 
-  // ── Ward (WhatsApp onboarding) ────────────────────────────────────────────────
-  r.get('/ward', h(async (_req, res) => {
+  // ── Wards (each keyed by their WhatsApp number — distinct entities) ───────────
+  r.get('/wards', h(async (_req, res) => {
     const db = await getDb();
-    res.json(await db.collection('ward').findOne({}, NO_ID));
+    res.json(await db.collection('ward').find({}, NO_ID).sort({ setupAt: -1 }).toArray());
+  }));
+
+  // ?whatsapp= → that ward; otherwise the most recently set-up ward.
+  r.get('/ward', h(async (req, res) => {
+    const db = await getDb();
+    const wa = req.query.whatsapp ? String(req.query.whatsapp) : '';
+    const ward = wa
+      ? await db.collection('ward').findOne({ digits: last10(wa) }, NO_ID)
+      : (await db.collection('ward').find({}, NO_ID).sort({ setupAt: -1 }).limit(1).toArray())[0] ?? null;
+    res.json(ward ?? null);
   }));
 
   // Poll Twilio's Messages API to catch a sandbox join the webhook never receives.
-  r.get('/ward/check-join', h(async (_req, res) => {
-    res.json(await checkWardJoinedViaTwilio());
+  r.get('/ward/check-join', h(async (req, res) => {
+    res.json(await checkWardJoinedViaTwilio(req.query.whatsapp ? String(req.query.whatsapp) : undefined));
   }));
 
   r.post('/ward', h(async (req, res) => {
     const { name, whatsapp } = req.body ?? {};
     if (!whatsapp) { res.status(400).json({ error: 'whatsapp number is required' }); return; }
-    const ward: Ward = { name: name ?? '', whatsapp };
+    const digits = last10(String(whatsapp));
     const db = await getDb();
-    // Stamp setupAt + clear any prior join, so only messages sent AFTER this
-    // setup count as a join (a stale "join" from earlier won't auto-connect).
+    // Upsert by number → one doc per ward. setupAt resets the join watch; clear joinedAt.
     await db.collection('ward').updateOne(
-      {},
-      { $set: { ...ward, setupAt: new Date().toISOString() }, $unset: { joinedAt: '' } },
+      { digits },
+      { $set: { name: name ?? '', whatsapp, digits, setupAt: new Date().toISOString() }, $unset: { joinedAt: '' } },
       { upsert: true },
     );
-    res.json(ward);
+    res.json({ name: name ?? '', whatsapp });
   }));
 
-  // Mark the ward joined (set on first inbound WhatsApp msg by the agent; also callable for testing).
-  r.post('/ward/joined', h(async (_req, res) => {
+  // Mark a ward joined (set on first inbound by the agent; also callable for testing).
+  r.post('/ward/joined', h(async (req, res) => {
     const db = await getDb();
-    const ward = await db.collection('ward').findOne({}, NO_ID);
+    const wa = req.body?.whatsapp ?? req.query.whatsapp;
+    const ward = wa
+      ? await db.collection('ward').findOne({ digits: last10(String(wa)) }, NO_ID)
+      : (await db.collection('ward').find({}, NO_ID).sort({ setupAt: -1 }).limit(1).toArray())[0];
     if (!ward?.whatsapp) { res.status(400).json({ error: 'No ward set up.' }); return; }
     const joinedAt = ward.joinedAt ?? new Date().toISOString();
-    await db.collection('ward').updateOne({}, { $set: { joinedAt } });
+    await db.collection('ward').updateOne({ digits: ward.digits }, { $set: { joinedAt } });
     res.json({ ...ward, joinedAt });
   }));
 
@@ -126,10 +143,11 @@ export function createApiRouter() {
     const db = await getDb();
     let ward: Ward | null;
     if (req.body?.whatsapp) {
+      const digits = last10(String(req.body.whatsapp));
       ward = { name: req.body.name ?? '', whatsapp: req.body.whatsapp };
-      await db.collection('ward').updateOne({}, { $set: ward }, { upsert: true });
+      await db.collection('ward').updateOne({ digits }, { $set: { ...ward, digits } }, { upsert: true });
     } else {
-      ward = (await db.collection('ward').findOne({}, NO_ID)) as Ward | null;
+      ward = ((await db.collection('ward').find({}, NO_ID).sort({ setupAt: -1 }).limit(1).toArray())[0] ?? null) as unknown as Ward | null;
     }
     if (!ward?.whatsapp) { res.status(400).json({ error: 'No ward set up — provide a WhatsApp number first.' }); return; }
     try {

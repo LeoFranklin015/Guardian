@@ -14,7 +14,7 @@ import { Progress } from "@/components/ui/progress";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Dialog, DialogTrigger, DialogContent, DialogHeader, DialogTitle, DialogDescription, DialogFooter } from "@/components/ui/dialog";
-import { BASESCAN, shortAddr, shortTx, type Bounds, type Alert, type ActivityEvent, type Ward } from "@/lib/demo";
+import { BASESCAN, shortAddr, shortTx, type Bounds, type Alert, type ActivityEvent, type Ward, type Merchant } from "@/lib/demo";
 import { grantUsdcDelegation, persistGrant, DELEGATE, type Grant } from "@/lib/chain";
 import { api } from "@/lib/api";
 import { useWallet } from "@/components/dashboard/wallet-provider";
@@ -54,7 +54,7 @@ export default function GuardianPage() {
   const [bounds, setBounds] = useState<Bounds | null>(null);
   const [activity, setActivity] = useState<ActivityEvent[]>([]);
   const [alerts, setAlerts] = useState<Alert[]>([]);
-  const [merchantList, setMerchantList] = useState<{ id: string; name: string }[]>([]);
+  const [merchantList, setMerchantList] = useState<Merchant[]>([]);
   const [wardInfo, setWardInfo] = useState<Ward | null>(null);
   const [joinLink, setJoinLink] = useState("");
   const [owner, setOwner] = useState<string | null>(null);
@@ -71,7 +71,7 @@ export default function GuardianPage() {
   useEffect(() => {
     api.getActivity().then(setActivity).catch(() => toast.error("Couldn't load activity — is `npm run api` running on :4000?"));
     api.getAlerts().then(setAlerts).catch(() => {});
-    api.getMerchants().then((ms) => setMerchantList(ms.map((m) => ({ id: m.id, name: m.name })))).catch(() => {});
+    api.getMerchants().then(setMerchantList).catch(() => {});
     api.getWard().then((w) => { if (w) { setWardInfo(w); setWardForm(w); if (w.joinedAt) joinNotified.current = true; } }).catch(() => {});
     api.getConfig().then((c) => setJoinLink(c.joinLink)).catch(() => {});
     api.getGrant().then((g) => {
@@ -141,9 +141,12 @@ export default function GuardianPage() {
       setGuardianAddr(conn.smartAccountAddress);
 
       setStep("signing");
+      // NOTE: no on-chain `payee` lock — MetaMask allows only one ERC-20 payee, but
+      // the 1Shot redemption pays two (merchant + relayer fee). Merchant restriction
+      // is enforced by the agent off-chain; the on-chain caveats are token + cap + delegate.
       const g = await grantUsdcDelegation(conn, draft.capUsdc); // MetaMask EIP-712 popup
-      await persistGrant(g, draft);                              // save grant + sync approvals
-      const ward = await api.saveWard({ name, whatsapp });       // save ward
+      const ward = await api.saveWard({ name, whatsapp });       // save this ward (keyed by number)
+      await persistGrant(g, draft, whatsapp);                    // save grant LINKED to this ward + sync approvals
 
       if (!joinLink) { const cfg = await api.getConfig(); setJoinLink(cfg.joinLink); }
 
@@ -152,7 +155,7 @@ export default function GuardianPage() {
       setWardInfo(ward);
       setGranted(true);
       setStep("granted");
-      api.getMerchants().then((ms) => setMerchantList(ms.map((m) => ({ id: m.id, name: m.name })))).catch(() => {});
+      api.getMerchants().then(setMerchantList).catch(() => {});
       toast.success("Setup complete", { description: "Delegation granted and ward saved — share the WhatsApp link." });
     } catch (e) {
       setStep("idle");
@@ -247,7 +250,7 @@ export default function GuardianPage() {
             </CardHeader>
             <CardContent className="space-y-3">
               <div className="flex items-center justify-between rounded-sm bg-muted px-3 py-2.5">
-                <span className="text-sm text-muted-foreground">Guardian smart account</span>
+                <span className="text-sm text-muted-foreground">Your wallet · Advanced Permissions (ERC-7715)</span>
                 {guardianAddr ? (
                   <button onClick={() => { navigator.clipboard?.writeText(guardianAddr); toast.success("Address copied"); }} className="inline-flex items-center gap-2 font-mono text-xs hover:text-foreground">
                     {shortAddr(guardianAddr)} <Copy className="h-3.5 w-3.5 opacity-60" />
@@ -265,8 +268,9 @@ export default function GuardianPage() {
                 </div>
               )}
               <p className="text-xs text-muted-foreground">
-                Fund the smart account with USDC. Payments move <span className="text-foreground">directly to the seller</span> via the
-                1Shot relayer — gas paid in USDC, your key never leaves MetaMask.
+                Granted via MetaMask <span className="text-foreground">Advanced Permissions (ERC-7715)</span> — USDC spends straight from your
+                connected wallet, no separate account to fund. Payments settle <span className="text-foreground">directly to the seller</span> via
+                the 1Shot relayer; gas paid in USDC, your key never leaves MetaMask.
               </p>
             </CardContent>
           </Card>
@@ -370,7 +374,7 @@ export default function GuardianPage() {
 function SetupModal({ draft, setDraft, wardForm, setWardForm, step, owner, grant, guardianAddr, merchantList, joinLink, runSetup, toggleMerchant, copyLink, setOpen }: {
   draft: Bounds; setDraft: (b: Bounds) => void; wardForm: Ward; setWardForm: (w: Ward) => void;
   step: string; owner: string | null; grant: Grant | null; guardianAddr: string | null;
-  merchantList: { id: string; name: string }[]; joinLink: string;
+  merchantList: Merchant[]; joinLink: string;
   runSetup: () => void; toggleMerchant: (id: string, name: string) => void; copyLink: () => void; setOpen: (b: boolean) => void;
 }) {
   const busy = step === "connecting" || step === "signing";

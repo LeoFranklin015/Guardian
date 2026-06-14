@@ -50,8 +50,8 @@ export const api = {
     post<Product>("/api/products", input),
   resolveAlert: (id: string, status: "approved" | "denied") => post(`/api/alerts/${id}/resolve`, { status }),
 
-  getWard: () => get<Ward | null>("/api/ward"),
-  checkWardJoin: () => get<Ward | null>("/api/ward/check-join"),
+  getWard: (whatsapp?: string) => get<Ward | null>(`/api/ward${whatsapp ? `?whatsapp=${encodeURIComponent(whatsapp)}` : ""}`),
+  checkWardJoin: (whatsapp?: string) => get<Ward | null>(`/api/ward/check-join${whatsapp ? `?whatsapp=${encodeURIComponent(whatsapp)}` : ""}`),
   saveWard: (input: Ward) => post<Ward>("/api/ward", input),
   onboardWard: (input: Ward) => post<{ ok: boolean; sid: string; ward: Ward }>("/api/ward/onboard", input),
   getConfig: () => get<{ sandboxNumber: string; keyword: string; joinLink: string; configured: boolean }>("/api/config"),

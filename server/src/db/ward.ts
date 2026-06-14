@@ -5,6 +5,8 @@ const last10 = (s: string) => s.replace(/\D/g, '').slice(-10);
 export interface WardDoc {
   name?: string;
   whatsapp?: string;
+  digits?: string; // last-10 of the number — the per-ward key
+  setupAt?: string;
   joinedAt?: string;
 }
 
@@ -17,12 +19,13 @@ export interface WardDoc {
 export async function markWardJoined(fromNumber: string): Promise<{ newlyJoined: boolean; ward: WardDoc | null }> {
   try {
     const db = await getDb();
-    const ward = (await db.collection('ward').findOne({}, { projection: { _id: 0 } })) as WardDoc | null;
-    if (!ward?.whatsapp) return { newlyJoined: false, ward: null };
-    if (last10(String(ward.whatsapp)) !== last10(fromNumber)) return { newlyJoined: false, ward };
+    const digits = last10(fromNumber);
+    // Wards are keyed by their number — look up THIS ward, not a global one.
+    const ward = (await db.collection('ward').findOne({ digits }, { projection: { _id: 0 } })) as WardDoc | null;
+    if (!ward) return { newlyJoined: false, ward: null };
     if (ward.joinedAt) return { newlyJoined: false, ward };
     const joinedAt = new Date().toISOString();
-    await db.collection('ward').updateOne({}, { $set: { joinedAt } });
+    await db.collection('ward').updateOne({ digits }, { $set: { joinedAt } });
     return { newlyJoined: true, ward: { ...ward, joinedAt } };
   } catch {
     return { newlyJoined: false, ward: null };

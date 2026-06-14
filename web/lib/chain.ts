@@ -1,30 +1,27 @@
-// Browser-side MetaMask Smart Accounts Kit grant.
+// Browser-side grant via ERC-7715 Advanced Permissions (MetaMask Flask).
 //
-// Mirrors the backend's `grantUsdcDelegation` (server/src/chain/delegation.ts) exactly,
-// but the signer is the guardian's MetaMask wallet instead of a dev private key.
-// The guardian connects MetaMask → we build their Hybrid smart account → they sign ONE
-// scoped delegation (ERC-20 transfer cap on USDC) to the 1Shot relayer target. That signed
-// delegation IS the on-chain bound: the ERC20TransferAmount enforcer accumulates across
-// redemptions and reverts once the cap is hit.
+// MetaMask blocks dApps from directly signing Delegation Framework delegations for
+// its managed accounts. The sanctioned path is ERC-7715: we ask MetaMask for an
+// `erc20-token-periodic` permission to the 1Shot relayer target; MetaMask shows its
+// native permission UI, handles any EIP-7702 upgrade itself, and returns a signed
+// permission `context` (the delegation). The agent redeems that context via 1Shot —
+// USDC spends straight from the user's own MetaMask account.
 
-import {
-  createPublicClient, createWalletClient, custom, http, parseUnits,
-  type Address, type Hex,
-} from "viem";
+import { createWalletClient, custom, parseUnits, type Address, type Hex } from "viem";
 import { baseSepolia } from "viem/chains";
-import {
-  createDelegation, Implementation, ScopeType, toMetaMaskSmartAccount,
-  type MetaMaskSmartAccount,
-} from "@metamask/smart-accounts-kit";
-import { encodeDelegations } from "@metamask/smart-accounts-kit/utils";
+import { erc7715ProviderActions } from "@metamask/smart-accounts-kit/actions";
 
 // Same constants as the backend (server/src/chain/config.ts). Overridable via env.
-const RPC_URL = process.env.NEXT_PUBLIC_RPC_URL ?? "https://sepolia.base.org";
 export const USDC = (process.env.NEXT_PUBLIC_USDC_ADDRESS ?? "0x036CbD53842c5426634e7929541eC2318f3dCF7e") as Address;
 export const DELEGATE = (process.env.NEXT_PUBLIC_DELEGATE_ADDRESS ?? "0xf1ef956eff4181Ce913b664713515996858B9Ca9") as Address;
+// The 1Shot relayer's fee-collector — must be an allowed payee or the relayer's
+// USDC fee transfer fails the on-chain recipient lock (AllowedCalldataEnforcer).
+export const FEE_COLLECTOR = (process.env.NEXT_PUBLIC_RELAYER_FEE_COLLECTOR ?? "0xE936e8FAf4A5655469182A49a505055B71C17604") as Address;
 export const API_BASE = process.env.NEXT_PUBLIC_API_BASE ?? "";
 const USDC_DECIMALS = 6;
 const BASE_SEPOLIA_HEX = "0x14a34"; // 84532
+const PERIOD_DURATION = 60 * 60 * 24 * 30; // 30-day spending window
+const GRANT_TTL_SECONDS = 60 * 60 * 24 * 180; // expiry well beyond the judging window
 
 interface Eip1193 {
   request: (args: { method: string; params?: unknown[] }) => Promise<unknown>;
@@ -34,7 +31,10 @@ function getEthereum(): Eip1193 | undefined {
   return (window as unknown as { ethereum?: Eip1193 }).ethereum;
 }
 
-const publicClient = createPublicClient({ chain: baseSepolia, transport: http(RPC_URL) });
+function makeErc7715Client(eth: Eip1193) {
+  return createWalletClient({ chain: baseSepolia, transport: custom(eth) }).extend(erc7715ProviderActions());
+}
+type GuardianWalletClient = ReturnType<typeof makeErc7715Client>;
 
 async function ensureBaseSepolia(eth: Eip1193) {
   try {
@@ -60,34 +60,21 @@ async function ensureBaseSepolia(eth: Eip1193) {
 }
 
 export interface Connection {
-  owner: Address; // the connected MetaMask EOA (delegation owner / signer)
-  smartAccount: MetaMaskSmartAccount;
-  smartAccountAddress: Address; // the guardian's smart account (delegator)
+  owner: Address; // the connected MetaMask account (the spender)
+  walletClient: GuardianWalletClient;
+  smartAccountAddress: Address; // == owner; MetaMask upgrades it under the hood
 }
 
-/** Connect MetaMask, ensure Base Sepolia, and build the guardian's Hybrid smart account. */
 export async function connectGuardian(): Promise<Connection> {
   const eth = getEthereum();
-  if (!eth) throw new Error("MetaMask not found — install the MetaMask extension to grant a delegation.");
+  if (!eth) throw new Error("MetaMask Flask not found — install MetaMask Flask 13.5+ to grant Advanced Permissions.");
 
   const accounts = (await eth.request({ method: "eth_requestAccounts" })) as string[];
   const owner = accounts?.[0] as Address | undefined;
   if (!owner) throw new Error("No account returned by MetaMask.");
 
   await ensureBaseSepolia(eth);
-
-  const walletClient = createWalletClient({ account: owner, chain: baseSepolia, transport: custom(eth) });
-  const smartAccount = await toMetaMaskSmartAccount({
-    // baseSepolia (OP-stack) is a structural superset of the generic viem Client the
-    // kit is typed against; cast only at this boundary (same as the backend).
-    client: publicClient as never,
-    implementation: Implementation.Hybrid,
-    deployParams: [owner, [], [], []],
-    deploySalt: "0x",
-    signer: { walletClient },
-  });
-
-  return { owner, smartAccount, smartAccountAddress: smartAccount.address as Address };
+  return { owner, walletClient: makeErc7715Client(eth), smartAccountAddress: owner };
 }
 
 /** Rebuild the connection WITHOUT a popup if the wallet already authorized this site. */
@@ -97,15 +84,7 @@ export async function restoreConnection(): Promise<Connection | null> {
   const accounts = (await eth.request({ method: "eth_accounts" })) as string[];
   const owner = accounts?.[0] as Address | undefined;
   if (!owner) return null;
-  const walletClient = createWalletClient({ account: owner, chain: baseSepolia, transport: custom(eth) });
-  const smartAccount = await toMetaMaskSmartAccount({
-    client: publicClient as never,
-    implementation: Implementation.Hybrid,
-    deployParams: [owner, [], [], []],
-    deploySalt: "0x",
-    signer: { walletClient },
-  });
-  return { owner, smartAccount, smartAccountAddress: smartAccount.address as Address };
+  return { owner, walletClient: makeErc7715Client(eth), smartAccountAddress: owner };
 }
 
 export interface Grant {
@@ -115,49 +94,72 @@ export interface Grant {
   capUsdc: string;
   maxAmount: string; // atomic (6dp)
   delegationManager: Address;
-  permissionContext: Hex; // encoded signed delegation — what the relayer redeems
-  signature: Hex;
+  permissionContext: Hex; // the ERC-7715 context — what the relayer redeems
+  signature: Hex; // = context (the signed artifact), shown for proof
   signedAt: number;
+  dependencies?: { factory: Address; factoryData: Hex }[];
 }
 
 /**
- * Guardian signs the scoped delegation in MetaMask (EIP-712 popup) and we encode it.
- * `capUsdc` is the human cap, e.g. "10" → 10_000000 atomic on USDC's 6 decimals.
+ * Request an ERC-7715 `erc20-token-periodic` permission scoped to `capUsdc` USDC.
+ * MetaMask Flask shows its native permission UI; the returned `context` is the
+ * signed delegation the 1Shot relayer redeems.
  */
-export async function grantUsdcDelegation(conn: Connection, capUsdc: string): Promise<Grant> {
+export async function grantUsdcDelegation(conn: Connection, capUsdc: string, payees: string[] = []): Promise<Grant> {
   const maxAmount = parseUnits(capUsdc, USDC_DECIMALS);
-  const delegation = createDelegation({
-    environment: conn.smartAccount.environment,
-    from: conn.smartAccount.address,
-    to: DELEGATE,
-    scope: { type: ScopeType.Erc20TransferAmount, tokenAddress: USDC, maxAmount },
-  });
-  const signature = await conn.smartAccount.signDelegation({ delegation }); // ← MetaMask popup
-  const permissionContext = encodeDelegations([{ ...delegation, signature }]);
+  const nowSec = Math.floor(Date.now() / 1000);
+  // Include the relayer fee-collector alongside the approved merchants, else the
+  // relayer's USDC fee transfer is rejected by the payee lock.
+  const allPayees = payees.length ? Array.from(new Set([...payees, FEE_COLLECTOR])) : [];
+
+  const granted = await conn.walletClient.requestExecutionPermissions([
+    {
+      chainId: baseSepolia.id,
+      expiry: nowSec + GRANT_TTL_SECONDS,
+      to: DELEGATE, // the 1Shot relayer target is the delegate/redeemer
+      // On-chain recipient lock: the permission can ONLY pay these merchant
+      // payout addresses (kit adds a `payee` rule). Omitted → any recipient.
+      payee: allPayees.length ? (allPayees as Address[]) : undefined,
+      permission: {
+        type: "erc20-token-periodic",
+        isAdjustmentAllowed: true,
+        data: {
+          tokenAddress: USDC,
+          periodAmount: maxAmount,
+          periodDuration: PERIOD_DURATION,
+          justification: "Aegis ward spending budget",
+        },
+      },
+    },
+  ]);
+
+  const p = granted?.[0];
+  if (!p?.context) throw new Error("MetaMask returned no permission context.");
 
   return {
-    guardianSmartAccount: conn.smartAccountAddress,
+    guardianSmartAccount: (p.from ?? conn.owner) as Address,
     owner: conn.owner,
     delegate: DELEGATE,
     capUsdc,
     maxAmount: maxAmount.toString(),
-    delegationManager: conn.smartAccount.environment.DelegationManager as Address,
-    permissionContext,
-    signature,
+    delegationManager: p.delegationManager as Address,
+    permissionContext: p.context as Hex,
+    signature: p.context as Hex,
     signedAt: Date.now(),
+    dependencies: p.dependencies as { factory: Address; factoryData: Hex }[] | undefined,
   };
 }
 
-/** Persist the signed grant to the backend. Throws if the POST fails so the UI can report it. */
-export async function persistGrant(grant: Grant, bounds: unknown): Promise<void> {
+/** Persist the signed grant to the backend, linked to the ward it's for. Throws on failure. */
+export async function persistGrant(grant: Grant, bounds: unknown, ward?: string): Promise<void> {
   try {
-    localStorage.setItem("aegis.grant", JSON.stringify({ grant, bounds }));
+    localStorage.setItem("aegis.grant", JSON.stringify({ grant, bounds, ward }));
   } catch { /* ignore quota/SSR */ }
   if (!API_BASE) throw new Error("NEXT_PUBLIC_API_BASE is not set — cannot save the grant to the database.");
   const res = await fetch(`${API_BASE}/api/grant`, {
     method: "POST",
     headers: { "content-type": "application/json" },
-    body: JSON.stringify({ grant, bounds }),
+    body: JSON.stringify({ grant, bounds, ward }),
   });
   if (!res.ok) {
     const msg = (await res.json().catch(() => ({}))).error ?? `HTTP ${res.status}`;

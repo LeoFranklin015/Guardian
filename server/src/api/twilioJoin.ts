@@ -1,7 +1,7 @@
 import twilio from 'twilio';
 import { getDb } from '../db/mongo.js';
 
-interface WardDoc { name?: string; whatsapp?: string; joinedAt?: string; setupAt?: string }
+interface WardDoc { name?: string; whatsapp?: string; digits?: string; joinedAt?: string; setupAt?: string }
 
 /**
  * Detect a sandbox join the webhook can't see. Twilio consumes the literal
@@ -9,9 +9,13 @@ interface WardDoc { name?: string; whatsapp?: string; joinedAt?: string; setupAt
  * webhook — BUT it still logs it in the Messages API. So we poll: any inbound
  * message from the ward proves they've connected. Short-circuits once joined.
  */
-export async function checkWardJoinedViaTwilio(): Promise<WardDoc | null> {
+const last10 = (s: string) => (s ?? '').replace(/\D/g, '').slice(-10);
+
+export async function checkWardJoinedViaTwilio(whatsapp?: string): Promise<WardDoc | null> {
   const db = await getDb();
-  const ward = (await db.collection('ward').findOne({}, { projection: { _id: 0 } })) as WardDoc | null;
+  const ward = (whatsapp
+    ? await db.collection('ward').findOne({ digits: last10(whatsapp) }, { projection: { _id: 0 } })
+    : (await db.collection('ward').find({}, { projection: { _id: 0 } }).sort({ setupAt: -1 }).limit(1).toArray())[0]) as WardDoc | null;
   if (!ward?.whatsapp) return null;
   if (ward.joinedAt) return ward; // already known — don't hit Twilio again
 
@@ -28,7 +32,7 @@ export async function checkWardJoinedViaTwilio(): Promise<WardDoc | null> {
     );
     if (msgs.length > 0) {
       const joinedAt = new Date().toISOString();
-      await db.collection('ward').updateOne({}, { $set: { joinedAt } });
+      await db.collection('ward').updateOne({ digits: ward.digits }, { $set: { joinedAt } });
       return { ...ward, joinedAt };
     }
   } catch {

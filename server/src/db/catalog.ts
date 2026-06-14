@@ -31,13 +31,18 @@ export async function loadCatalogFromMongo(): Promise<ListingInput[]> {
   return out;
 }
 
+const last10 = (s: string) => s.replace(/\D/g, '').slice(-10);
+
 /**
- * Load the active guardian grant: the bounds the agent enforces off-chain AND the
- * signed delegation it redeems on-chain. Returns null if no grant has been made.
+ * Load the active grant FOR A SPECIFIC WARD (by their WhatsApp number): the bounds
+ * the agent enforces off-chain AND the signed delegation it redeems on-chain.
+ * Each ward has its own grant — never a shared/global one. Returns null if that
+ * ward has no grant.
  */
-export async function loadActiveGrant(): Promise<{ bounds: PurchaseBounds; payer: StoredGrant } | null> {
+export async function loadActiveGrant(wardWhatsapp?: string): Promise<{ bounds: PurchaseBounds; payer: StoredGrant } | null> {
   const db = await getDb();
-  const docs = await db.collection('grants').find({}).sort({ 'grant.signedAt': -1 }).limit(1).toArray();
+  const filter = wardWhatsapp ? { wardDigits: last10(wardWhatsapp) } : {};
+  const docs = await db.collection('grants').find(filter).sort({ 'grant.signedAt': -1 }).limit(1).toArray();
   const latest = docs[0] as { grant?: Record<string, string>; bounds?: Record<string, unknown> } | undefined;
   const g = latest?.grant;
   const b = latest?.bounds;

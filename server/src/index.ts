@@ -1,6 +1,7 @@
 import { loadConfig } from './config.js';
 import { createApp } from './server.js';
 import { createMemoryListingStore } from './marketplace/store.js';
+import { createTwilioClient, sendWhatsAppMessage } from './twilio/client.js';
 import { handleWardMessage } from './agent/handle.js';
 import { markWardJoined } from './db/ward.js';
 import { wardIntroMessage } from './api/onboard.js';
@@ -8,6 +9,9 @@ import { loadCatalogFromMongo, loadActiveGrant } from './db/catalog.js';
 import { recordActivity } from './db/activity.js';
 
 const config = loadConfig();
+const twilioClient = createTwilioClient(config);
+const sendReply = (to: string, body: string) =>
+  sendWhatsAppMessage(twilioClient, { to, from: config.twilio.whatsappFrom, body }).catch((e) => console.error('outbound send failed', (e as Error).message));
 
 // Catalog comes from the dashboard's Mongo (merchants + products). No dummy data.
 const store = createMemoryListingStore();
@@ -33,20 +37,33 @@ const app = createApp(config, {
       return { reply: wardIntroMessage(ward?.name ?? '') };
     }
 
-    // The guardian's grant supplies BOTH the bound and the on-chain payer.
-    const active = await loadActiveGrant().catch(() => null);
+    // Per-ward: the grant for THIS ward's number supplies the bound + on-chain payer.
+    const active = await loadActiveGrant(message.from).catch(() => null);
     if (!active) {
       return { reply: "I'm not set up yet — please ask your family to finish setup (connect a wallet and grant a budget) in the Aegis dashboard." };
     }
 
-    return handleWardMessage(message, {
-      store,
-      bounds: active.bounds,
-      grant: active.payer,
-      baseUrl,
-      twilio: { accountSid: config.twilio.accountSid, authToken: config.twilio.authToken },
-      recordEvent: (e) => { void recordActivity(e); },
-    });
+    // 1Shot settlement can exceed Twilio's ~15s webhook timeout, so we ACK now and
+    // send the real result (✅ paid / refused / flagged) as a separate outbound
+    // message once the purchase completes.
+    void (async () => {
+      try {
+        const { reply } = await handleWardMessage(message, {
+          store,
+          bounds: active.bounds,
+          grant: active.payer,
+          baseUrl,
+          twilio: { accountSid: config.twilio.accountSid, authToken: config.twilio.authToken },
+          recordEvent: (e) => { void recordActivity(e); },
+        });
+        await sendReply(message.from, reply);
+      } catch (err) {
+        console.error('async handling failed', err);
+        await sendReply(message.from, "Sorry — something went wrong handling that. Please try again.");
+      }
+    })();
+
+    return { reply: "🛒 Got it — processing your request. I'll confirm here in a moment…" };
   },
 });
 
