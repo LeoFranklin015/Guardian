@@ -1,4 +1,4 @@
-import express from 'express';
+import express, { type Express } from 'express';
 import cors from 'cors';
 import { paymentMiddleware, x402ResourceServer } from '@x402/express';
 import { x402ExactEvmErc7710ServerScheme } from '@metamask/x402';
@@ -14,8 +14,8 @@ const NETWORK_ID: `${string}:${string}` = `eip155:${CHAIN.id}`; // eip155:84532
  * official @x402/express middleware + MetaMask facilitator verify the buyer's
  * delegation payment and settle it on Base Sepolia, then the resource is served.
  */
-export function createSellerApp(store: ListingStore) {
-  const app = express();
+/** Mount the x402 seller (storefront routes) onto an existing Express app. */
+export function mountSeller(app: Express, store: ListingStore) {
   app.use(cors({ exposedHeaders: ['PAYMENT-REQUIRED', 'PAYMENT-RESPONSE'] }));
 
   const facilitatorClient = new OneShotFacilitatorClient();
@@ -51,6 +51,11 @@ export function createSellerApp(store: ListingStore) {
       res.json({ deliverable: l.deliverable, receipt: `Paid for ${l.name} from ${l.sellerName}` });
     });
   }
+}
 
+/** Standalone seller app (used by the marketplace e2e). */
+export function createSellerApp(store: ListingStore) {
+  const app = express();
+  mountSeller(app, store);
   return app;
 }

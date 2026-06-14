@@ -22,7 +22,7 @@ afterEach(async () => {
 
 /** Start the app on an ephemeral port and point publicUrl at it (so signatures line up). */
 async function start(config: AppConfig): Promise<{ port: number; base: string }> {
-  const app = createApp(config);
+  const app = createApp(config, { onMessage: async (m) => ({ reply: `got:${m.body}` }) });
   const server = app.listen(0);
   servers.push(server);
   await new Promise<void>((r) => server.once('listening', () => r()));
@@ -41,7 +41,7 @@ describe('inbound webhook server', () => {
     expect(await res.json()).toEqual({ status: 'ok' });
   });
 
-  it('echoes a correctly-signed text message as TwiML', async () => {
+  it('routes a correctly-signed text message to the handler and replies as TwiML', async () => {
     const config = makeConfig();
     const { base } = await start(config);
 
@@ -69,7 +69,7 @@ describe('inbound webhook server', () => {
     const xml = await res.text();
     expect(xml).toContain('<Response>');
     expect(xml).toContain('<Message>');
-    expect(xml).toContain('You said: pay the electricity bill');
+    expect(xml).toContain('got:pay the electricity bill');
   });
 
   it('rejects a request with a bad signature (403)', async () => {
