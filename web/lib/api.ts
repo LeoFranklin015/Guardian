@@ -1,0 +1,52 @@
+// Client for the backend dashboard API (server: `npm run api`).
+// DB-only: no demo fallback. Reads throw on failure so the UI can surface
+// "API unreachable" instead of silently showing stale/fake data.
+
+import type { Merchant, Product, ActivityEvent, Alert } from "./demo";
+
+const BASE = process.env.NEXT_PUBLIC_API_BASE ?? "";
+
+function requireBase(): string {
+  if (!BASE) throw new Error("NEXT_PUBLIC_API_BASE is not set (dashboard2/.env.local).");
+  return BASE;
+}
+
+async function get<T>(path: string): Promise<T> {
+  const base = requireBase();
+  const res = await fetch(`${base}${path}`, { cache: "no-store" });
+  if (!res.ok) throw new Error(`GET ${path} → ${res.status}`);
+  return res.json() as Promise<T>;
+}
+
+async function post<T>(path: string, body: unknown): Promise<T> {
+  const base = requireBase();
+  const res = await fetch(`${base}${path}`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify(body),
+  });
+  if (!res.ok) throw new Error((await res.json().catch(() => ({}))).error ?? `POST ${path} → ${res.status}`);
+  return res.json() as Promise<T>;
+}
+
+export interface StoredGrant {
+  grant: { guardianSmartAccount: string; owner: string; signature: string; capUsdc: string; signedAt: number };
+  bounds: { capUsdc: string; perTxLimitUsdc: string; approvedMerchants: { id: string; name: string }[]; expiresAt: number };
+}
+
+export const api = {
+  enabled: Boolean(BASE),
+  base: BASE,
+
+  getMerchants: () => get<Merchant[]>("/api/merchants"),
+  getProducts: (merchantId?: string) =>
+    get<Product[]>(`/api/products${merchantId ? `?merchantId=${encodeURIComponent(merchantId)}` : ""}`),
+  getActivity: () => get<ActivityEvent[]>("/api/activity"),
+  getAlerts: () => get<Alert[]>("/api/alerts"),
+  getGrant: () => get<StoredGrant | null>("/api/grant"),
+
+  createMerchant: (input: { name: string; category: string; payTo: string }) => post<Merchant>("/api/merchants", input),
+  createProduct: (input: { merchantId: string; name: string; priceUsdc: string; deliverable: string; description?: string }) =>
+    post<Product>("/api/products", input),
+  resolveAlert: (id: string, status: "approved" | "denied") => post(`/api/alerts/${id}/resolve`, { status }),
+};
