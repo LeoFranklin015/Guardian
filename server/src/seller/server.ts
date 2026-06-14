@@ -21,13 +21,21 @@ export function mountSeller(app: Express, store: ListingStore) {
   const facilitatorClient = new OneShotFacilitatorClient();
   const listings = store.list();
 
+  // x402 DynamicPrice: quote unit×qty so a `?qty=N` request is priced correctly
+  // (qty read from the request; defaults to 1). The buyer's delegation covers it.
+  const dynamicPrice = (unit: string) => (ctx: { adapter?: { getQueryParam?: (n: string) => string | string[] | undefined } }) => {
+    const raw = ctx?.adapter?.getQueryParam?.('qty');
+    const qty = Math.max(1, Math.floor(Number(Array.isArray(raw) ? raw[0] : raw) || 1));
+    return `$${(Number(unit) * qty).toFixed(2)}`;
+  };
+
   const routes: Record<string, unknown> = {};
   for (const l of listings) {
     routes[`GET /buy/${l.id}`] = {
       accepts: [
         {
           scheme: 'exact',
-          price: `$${Number(l.priceUsdc).toFixed(2)}`,
+          price: dynamicPrice(l.priceUsdc),
           network: NETWORK_ID,
           payTo: l.payTo,
           extra: { assetTransferMethod: 'erc7710' },

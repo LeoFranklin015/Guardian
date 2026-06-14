@@ -1,7 +1,11 @@
 import express, { type Request, type Response, type NextFunction, type RequestHandler } from 'express';
+import twilio from 'twilio';
 import { getDb } from '../db/mongo.js';
 import { sendWardIntro, type Ward } from './onboard.js';
 import { checkWardJoinedViaTwilio } from './twilioJoin.js';
+import { loadActiveGrant } from '../db/catalog.js';
+import { payForListing } from '../buyer/pay.js';
+import type { ListingStore } from '../marketplace/types.js';
 
 const NO_ID = { projection: { _id: 0 } } as const;
 const last10 = (s: string) => (s ?? '').replace(/\D/g, '').slice(-10); // per-ward key
@@ -10,12 +14,17 @@ const last10 = (s: string) => (s ?? '').replace(/\D/g, '').slice(-10); // per-wa
 const h = (fn: (req: Request, res: Response) => Promise<unknown>): RequestHandler =>
   (req, res, next) => { fn(req, res).catch(next); };
 
+/** Deps the router needs to EXECUTE a guardian-approved purchase (override). */
+export interface ApiRouterDeps {
+  store?: ListingStore; // the agent's live catalog
+  baseUrl?: string; // where the x402 storefront is reachable (the agent's own server)
+}
+
 /**
- * REST API backing the dashboard. Mongo-backed; seeds demo data into empty
- * collections on first request. The dashboard reads/writes here; the agent's
- * on-chain purchase flow stays on its own proven path.
+ * REST API backing the dashboard. Mongo-backed. The dashboard reads/writes here;
+ * with `deps`, the guardian can also approve a refused/flagged purchase → execute it.
  */
-export function createApiRouter() {
+export function createApiRouter(deps: ApiRouterDeps = {}) {
   const r = express.Router();
   r.use(express.json());
 
@@ -192,6 +201,51 @@ export function createApiRouter() {
     const db = await getDb();
     await db.collection('alerts').updateOne({ id: req.params.id }, { $set: { status } });
     res.json({ id: req.params.id, status });
+  }));
+
+  // Guardian APPROVES a refused/flagged purchase → execute it (one-time override of the
+  // off-chain policy; the on-chain cap still applies via the delegation).
+  r.post('/alerts/:id/approve', h(async (req, res) => {
+    const db = await getDb();
+    const alert = await db.collection('alerts').findOne({ id: req.params.id });
+    if (!alert) { res.status(404).json({ error: 'alert not found' }); return; }
+    if (!alert.listingId || !alert.ward || !deps.store || !deps.baseUrl) {
+      res.status(400).json({ error: 'this alert is not executable' });
+      return;
+    }
+    const active = await loadActiveGrant(String(alert.ward));
+    if (!active) { res.status(400).json({ error: 'no active grant for this ward' }); return; }
+    const listing = deps.store.get(String(alert.listingId));
+    if (!listing) { res.status(400).json({ error: 'item no longer available' }); return; }
+
+    const qty = Math.max(1, Number(alert.qty) || 1);
+    try {
+      const paid = await payForListing(deps.baseUrl, listing, { grant: active.payer }, qty);
+      const txHash = paid.settlement?.transaction;
+      await db.collection('alerts').updateOne({ id: req.params.id }, { $set: { status: 'approved' } });
+      await db.collection('activity').insertOne({
+        id: `a_${Date.now()}`, at: new Date().toISOString(), kind: 'purchase',
+        title: listing.name, detail: `${listing.sellerName} · approved by guardian${qty > 1 ? ` (×${qty})` : ''}`,
+        amountUsdc: (Number(listing.priceUsdc) * qty).toFixed(2), txHash, guardian: alert.guardian, ward: alert.ward,
+      });
+      // Notify the ward that their guardian approved it.
+      const sid = process.env.TWILIO_ACCOUNT_SID, token = process.env.TWILIO_AUTH_TOKEN, from = process.env.TWILIO_WHATSAPP_FROM;
+      if (sid && token && from) {
+        try { await twilio(sid, token).messages.create({ to: `whatsapp:${String(alert.ward).replace('whatsapp:', '')}`, from, body: `✅ Your guardian approved it — paid for ${listing.name}.` }); } catch { /* best-effort */ }
+      }
+      res.json({ ok: true, txHash });
+    } catch (e) {
+      const m = (e as Error).message;
+      const overCap = /exceeded|transfer-amount|allowance/i.test(m);
+      const lowFunds = /exceeds balance|insufficient/i.test(m);
+      res.status(502).json({
+        error: overCap
+          ? "Over the on-chain spending cap — re-grant with a higher cap to approve this."
+          : lowFunds
+            ? "The funding account is low on USDC — top it up to approve this."
+            : m,
+      });
+    }
   }));
 
   // JSON error handler for this router.

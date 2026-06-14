@@ -31,7 +31,7 @@ export function createApp(config: AppConfig, deps: ServerDeps) {
   // Dashboard API (Mongo-backed) mounted on the SAME server, so one process +
   // one tunnel serves both Twilio inbound and the dashboard's data.
   app.get('/api/config', (_req, res) => res.json(buildJoinLink()));
-  app.use('/api', createApiRouter());
+  app.use('/api', createApiRouter({ store: deps.store, baseUrl: `http://127.0.0.1:${config.port}` }));
 
   app.post('/twilio/inbound', async (req, res) => {
     const params = (req.body ?? {}) as Record<string, string>;

@@ -40,6 +40,6 @@ export async function purchase(opts: {
   const payer = opts.grant ? { grant: opts.grant } : opts.buyer ? { buyer: opts.buyer } : null;
   if (!payer) return { ok: false, reason: 'no payer (no grant or buyer account)' };
 
-  const paid = await payForListing(opts.baseUrl, listing, payer);
+  const paid = await payForListing(opts.baseUrl, listing, payer, opts.qty);
   return { ok: true, totalUsdc: decision.totalUsdc, listingName: listing.name, paid };
 }

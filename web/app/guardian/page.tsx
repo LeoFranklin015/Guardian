@@ -169,10 +169,24 @@ export default function GuardianPage() {
     }
   }
 
-  function resolveAlert(id: string, status: "approved" | "denied") {
-    setAlerts((a) => a.map((x) => (x.id === id ? { ...x, status } : x)));
-    api.resolveAlert(id, status).catch(() => {});
-    toast[status === "approved" ? "success" : "message"](status === "approved" ? "Approved" : "Denied & dismissed");
+  function denyAlert(id: string) {
+    setAlerts((a) => a.map((x) => (x.id === id ? { ...x, status: "denied" } : x)));
+    api.resolveAlert(id, "denied").catch(() => {});
+    toast.message("Denied & dismissed");
+  }
+
+  // Approve a refused/flagged purchase → the agent executes it (within the on-chain cap).
+  async function approveAlert(id: string) {
+    setAlerts((a) => a.map((x) => (x.id === id ? { ...x, status: "approved" } : x)));
+    try {
+      const r = await api.approveAlert(id);
+      toast.success("Approved & paid", { description: r.txHash ? `Settled · ${r.txHash.slice(0, 12)}…` : "Purchase executed." });
+      const g = wallet.connection?.owner;
+      if (g) api.getActivity(g).then(setActivity).catch(() => {});
+    } catch (e) {
+      setAlerts((a) => a.map((x) => (x.id === id ? { ...x, status: "pending" } : x)));
+      toast.error((e as Error)?.message ?? "Couldn't execute the approved purchase");
+    }
   }
 
   function copyLink() {
@@ -362,8 +376,8 @@ export default function GuardianPage() {
                     <div className="mt-1 text-sm text-amber-700">{a.reasons.join(" · ")}</div>
                   </div>
                   <div className="flex shrink-0 gap-2">
-                    <Button variant="outline" size="sm" onClick={() => resolveAlert(a.id, "denied")}><Ban className="h-3.5 w-3.5" /> Deny</Button>
-                    <Button size="sm" onClick={() => resolveAlert(a.id, "approved")}><Check className="h-3.5 w-3.5" /> Approve once</Button>
+                    <Button variant="outline" size="sm" onClick={() => denyAlert(a.id)}><Ban className="h-3.5 w-3.5" /> Deny</Button>
+                    <Button size="sm" onClick={() => approveAlert(a.id)}><Check className="h-3.5 w-3.5" /> Approve &amp; pay</Button>
                   </div>
                 </div>
               ))}

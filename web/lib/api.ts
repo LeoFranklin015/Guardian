@@ -54,6 +54,7 @@ export const api = {
   createProduct: (input: { merchantId: string; name: string; priceUsdc: string; deliverable: string; description?: string }) =>
     post<Product>("/api/products", input),
   resolveAlert: (id: string, status: "approved" | "denied") => post(`/api/alerts/${id}/resolve`, { status }),
+  approveAlert: (id: string) => post<{ ok: boolean; txHash?: string }>(`/api/alerts/${id}/approve`, {}),
 
   getWards: (guardian?: string) => get<Ward[]>(`/api/wards${qs({ guardian })}`),
   getWard: (guardian?: string, whatsapp?: string) => get<Ward | null>(`/api/ward${qs({ guardian, whatsapp })}`),

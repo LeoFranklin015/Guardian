@@ -84,7 +84,7 @@ export async function handleWardMessage(message: InboundMessage, deps: AgentDeps
   const scam = screenForScam(text, listing, deps.bounds);
   if (scam.flagged) {
     console.warn('scam/anomaly flagged', { from: message.from, reasons: scam.reasons });
-    deps.recordEvent?.({ kind: 'flagged', title: `Flagged: ${listing.name}`, detail: `"${text}"`, reason: scam.reasons.join('; ') });
+    deps.recordEvent?.({ kind: 'flagged', title: `Flagged: ${listing.name}`, detail: `"${text}"`, reason: scam.reasons.join('; '), listingId: listing.id, qty: intent.qty });
     return { reply: `⚠️ I can't do that — ${scam.reasons.join('; ')}. I've flagged it to your guardian for safety.` };
   }
 
@@ -111,6 +111,8 @@ export async function handleWardMessage(message: InboundMessage, deps: AgentDeps
       title: `Refused: ${listing.name}`,
       detail: listing.sellerName,
       reason: overCap ? 'over the on-chain spending cap your guardian set' : 'payment could not be completed',
+      listingId: listing.id,
+      qty: intent.qty,
     });
     return {
       reply: overCap
@@ -120,7 +122,7 @@ export async function handleWardMessage(message: InboundMessage, deps: AgentDeps
   }
 
   if (!result.ok) {
-    deps.recordEvent?.({ kind: 'refused', title: `Refused: ${listing.name}`, detail: listing.sellerName, reason: result.reason });
+    deps.recordEvent?.({ kind: 'refused', title: `Refused: ${listing.name}`, detail: listing.sellerName, reason: result.reason, listingId: listing.id, qty: intent.qty });
     return { reply: `Sorry, I can't — ${result.reason}.` };
   }
 

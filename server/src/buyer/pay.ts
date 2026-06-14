@@ -26,6 +26,7 @@ export async function payForListing(
   baseUrl: string,
   listing: Listing,
   payer: Payer,
+  qty = 1,
 ): Promise<PaidResult> {
   const delegationProvider = 'grant' in payer
     ? createStoredGrantProvider(payer.grant)
@@ -37,7 +38,8 @@ export async function payForListing(
   const httpClient = new x402HTTPClient(coreClient);
   const fetchWithPayment = wrapFetchWithPayment(fetch, httpClient);
 
-  const res = await fetchWithPayment(`${baseUrl}/buy/${listing.id}`, { method: 'GET' });
+  const url = qty > 1 ? `${baseUrl}/buy/${listing.id}?qty=${qty}` : `${baseUrl}/buy/${listing.id}`;
+  const res = await fetchWithPayment(url, { method: 'GET' });
   const body = (await res.json()) as PaidResult & { error?: string };
   if (!res.ok) {
     throw new Error(`x402 payment failed (${res.status}): ${body.error ?? JSON.stringify(body)}`);
