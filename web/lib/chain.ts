@@ -7,7 +7,7 @@
 // permission `context` (the delegation). The agent redeems that context via 1Shot —
 // USDC spends straight from the user's own MetaMask account.
 
-import { createWalletClient, custom, parseUnits, type Address, type Hex } from "viem";
+import { createPublicClient, createWalletClient, custom, erc20Abi, formatUnits, http, parseUnits, type Address, type Hex } from "viem";
 import { baseSepolia } from "viem/chains";
 import { erc7715ProviderActions } from "@metamask/smart-accounts-kit/actions";
 
@@ -19,6 +19,20 @@ export const DELEGATE = (process.env.NEXT_PUBLIC_DELEGATE_ADDRESS ?? "0xf1ef956e
 export const FEE_COLLECTOR = (process.env.NEXT_PUBLIC_RELAYER_FEE_COLLECTOR ?? "0xE936e8FAf4A5655469182A49a505055B71C17604") as Address;
 export const API_BASE = process.env.NEXT_PUBLIC_API_BASE ?? "";
 const USDC_DECIMALS = 6;
+
+// Read-only client for balance lookups (no wallet needed).
+const publicClient = createPublicClient({ chain: baseSepolia, transport: http() });
+
+/** An address's USDC balance on Base Sepolia, as a decimal string (e.g. "12.40"). */
+export async function usdcBalanceOf(address: Address): Promise<string> {
+  const bal = (await publicClient.readContract({
+    address: USDC,
+    abi: erc20Abi,
+    functionName: "balanceOf",
+    args: [address],
+  })) as bigint;
+  return formatUnits(bal, USDC_DECIMALS);
+}
 const BASE_SEPOLIA_HEX = "0x14a34"; // 84532
 const PERIOD_DURATION = 60 * 60 * 24 * 30; // 30-day spending window
 const GRANT_TTL_SECONDS = 60 * 60 * 24 * 180; // expiry well beyond the judging window

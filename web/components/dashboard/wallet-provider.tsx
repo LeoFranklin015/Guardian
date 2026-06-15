@@ -8,6 +8,7 @@ interface WalletState {
   connection: Connection | null;
   connecting: boolean;
   connect: () => Promise<Connection>;
+  disconnect: () => void;
 }
 
 const WalletContext = createContext<WalletState | null>(null);
@@ -33,6 +34,8 @@ export function WalletProvider({ children }: { children: React.ReactNode }) {
     }
   }, []);
 
+  const disconnect = useCallback(() => setConnection(null), []);
+
   useEffect(() => {
     let active = true;
     // Silent restore (no popup) if the wallet already authorized this site.
@@ -55,7 +58,7 @@ export function WalletProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   return (
-    <WalletContext.Provider value={{ owner: connection?.owner ?? null, connection, connecting, connect }}>
+    <WalletContext.Provider value={{ owner: connection?.owner ?? null, connection, connecting, connect, disconnect }}>
       {children}
     </WalletContext.Provider>
   );
