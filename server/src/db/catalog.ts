@@ -1,10 +1,34 @@
 import { getDb } from './mongo.js';
-import type { ListingInput } from '../marketplace/types.js';
+import type { ListingInput, ListingStore } from '../marketplace/types.js';
 import type { PurchaseBounds } from '../bounds/types.js';
 import type { StoredGrant } from '../buyer/storedGrantProvider.js';
 
 interface MerchantDoc { id: string; name: string; payTo: string }
 interface ProductDoc { id: string; merchantId: string; name: string; description?: string; priceUsdc: string; deliverable?: string }
+
+// Live catalog reload — keeps the in-memory store in sync with the dashboard's
+// Mongo so merchants/products added after boot work with no restart. Cached for a
+// few seconds (single-flight) so it isn't re-queried on every message/request.
+const CATALOG_TTL_MS = 8000;
+let catalogLoadedAt = 0;
+let catalogInflight: Promise<void> | null = null;
+
+export async function refreshCatalogInto(store: ListingStore, opts: { force?: boolean } = {}): Promise<void> {
+  if (!opts.force && Date.now() - catalogLoadedAt < CATALOG_TTL_MS) return;
+  if (catalogInflight) return catalogInflight;
+  catalogInflight = (async () => {
+    try {
+      const items = await loadCatalogFromMongo();
+      store.reset(items);
+      catalogLoadedAt = Date.now();
+    } catch (err) {
+      console.warn('catalog refresh failed:', (err as Error).message);
+    } finally {
+      catalogInflight = null;
+    }
+  })();
+  return catalogInflight;
+}
 
 /** Load the dashboard's catalog (merchants + products) as agent listings. */
 export async function loadCatalogFromMongo(): Promise<ListingInput[]> {

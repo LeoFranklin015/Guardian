@@ -28,4 +28,6 @@ export interface ListingStore {
   get(id: string): Listing | undefined;
   list(): Listing[];
   bySeller(sellerId: string): Listing[];
+  /** Replace the whole catalog (used to live-reload from the DB without a restart). */
+  reset(inputs: ListingInput[]): void;
 }

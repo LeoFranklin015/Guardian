@@ -1,0 +1,10 @@
+<svg width="64" height="64" viewBox="0 0 64 64" fill="none" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Guardian">
+  <defs>
+    <linearGradient id="guardianLogo" x1="8" y1="8" x2="56" y2="56" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#2DD4BF"/><stop offset="1" stop-color="#0D9488"/>
+    </linearGradient>
+  </defs>
+  <rect x="8" y="8" width="48" height="40" rx="15" fill="url(#guardianLogo)"/>
+  <path d="M22 45 L12 58 L34 46 Z" fill="url(#guardianLogo)"/>
+  <path d="M39 21 A10 10 0 1 0 39 35 L39 28 L32 28" stroke="#FFFFFF" stroke-width="5" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
+</svg>

@@ -4,6 +4,7 @@ import { paymentMiddleware, x402ResourceServer } from '@x402/express';
 import { x402ExactEvmErc7710ServerScheme } from '@metamask/x402';
 import type { ListingStore } from '../marketplace/types.js';
 import { OneShotFacilitatorClient } from './oneshotFacilitator.js';
+import { refreshCatalogInto } from '../db/catalog.js';
 import { CHAIN } from '../chain/config.js';
 
 const NETWORK_ID: `${string}:${string}` = `eip155:${CHAIN.id}`; // eip155:84532
@@ -19,32 +20,45 @@ export function mountSeller(app: Express, store: ListingStore) {
   app.use(cors({ exposedHeaders: ['PAYMENT-REQUIRED', 'PAYMENT-RESPONSE'] }));
 
   const facilitatorClient = new OneShotFacilitatorClient();
-  const listings = store.list();
 
-  // x402 DynamicPrice: quote unit×qty so a `?qty=N` request is priced correctly
-  // (qty read from the request; defaults to 1). The buyer's delegation covers it.
-  const dynamicPrice = (unit: string) => (ctx: { adapter?: { getQueryParam?: (n: string) => string | string[] | undefined } }) => {
+  // SINGLE dynamic route. Instead of one static route per listing (built at boot),
+  // `GET /buy/:id` resolves price + payTo from the LIVE catalog per request — so
+  // merchants/products added in the dashboard work with no restart. x402's
+  // parseRoutePattern turns `:id` into a path matcher; price/payTo are DynamicPrice
+  // / DynamicPayTo functions that look the listing up by id (×qty for the price).
+  type Ctx = { path?: string; adapter?: { getQueryParam?: (n: string) => string | string[] | undefined } };
+  const idFromPath = (p?: string) => ((p ?? '').split('?')[0] ?? '').split('/').filter(Boolean).pop() ?? '';
+  const qtyFrom = (ctx: Ctx) => {
     const raw = ctx?.adapter?.getQueryParam?.('qty');
-    const qty = Math.max(1, Math.floor(Number(Array.isArray(raw) ? raw[0] : raw) || 1));
-    return `$${(Number(unit) * qty).toFixed(2)}`;
+    return Math.max(1, Math.floor(Number(Array.isArray(raw) ? raw[0] : raw) || 1));
+  };
+  const lookup = async (ctx: Ctx) => {
+    await refreshCatalogInto(store);
+    return store.get(idFromPath(ctx?.path));
   };
 
-  const routes: Record<string, unknown> = {};
-  for (const l of listings) {
-    routes[`GET /buy/${l.id}`] = {
+  const routes = {
+    'GET /buy/:id': {
       accepts: [
         {
           scheme: 'exact',
-          price: dynamicPrice(l.priceUsdc),
           network: NETWORK_ID,
-          payTo: l.payTo,
+          price: async (ctx: Ctx) => {
+            const l = await lookup(ctx);
+            if (!l) throw new Error('unknown listing');
+            return `$${(Number(l.priceUsdc) * qtyFrom(ctx)).toFixed(2)}`;
+          },
+          payTo: async (ctx: Ctx) => {
+            const l = await lookup(ctx);
+            if (!l) throw new Error('unknown listing');
+            return l.payTo;
+          },
           extra: { assetTransferMethod: 'erc7710' },
         },
       ],
-      description: `${l.sellerName}: ${l.name}`,
       mimeType: 'application/json',
-    };
-  }
+    },
+  };
 
   app.use(
     paymentMiddleware(
@@ -53,12 +67,17 @@ export function mountSeller(app: Express, store: ListingStore) {
     ),
   );
 
-  // Resource handlers — only reached after the x402 payment clears.
-  for (const l of listings) {
-    app.get(`/buy/${l.id}`, (_req, res) => {
-      res.json({ deliverable: l.deliverable, receipt: `Paid for ${l.name} from ${l.sellerName}` });
-    });
-  }
+  // Resource handler — only reached after the x402 payment clears. Looks up the
+  // (live) listing by id and returns its deliverable.
+  app.get('/buy/:id', async (req, res) => {
+    await refreshCatalogInto(store);
+    const l = store.get(req.params.id);
+    if (!l) {
+      res.status(404).json({ error: 'unknown listing' });
+      return;
+    }
+    res.json({ deliverable: l.deliverable, receipt: `Paid for ${l.name} from ${l.sellerName}` });
+  });
 }
 
 /** Standalone seller app (used by the marketplace e2e). */

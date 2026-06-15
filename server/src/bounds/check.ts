@@ -21,9 +21,8 @@ export function checkPurchase(
 
   if (ctx.now > bounds.expiresAt) return deny('the spending permission has expired');
 
-  if (!bounds.allowedSellers.includes(intent.listing.sellerId)) {
-    return deny(`seller "${intent.listing.sellerName}" is not on the approved list`);
-  }
+  // Merchants are auto-approved on onboarding — no merchant whitelist gate.
+  // (The hard bounds below — per-tx, cap, expiry — still apply.)
 
   if (bounds.perTxLimitUsdc !== undefined && totalMicro > usdc(bounds.perTxLimitUsdc)) {
     return deny(`over the per-transaction limit of ${bounds.perTxLimitUsdc} USDC`);

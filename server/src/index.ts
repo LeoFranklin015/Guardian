@@ -9,7 +9,7 @@ import { synthesizeSpeech } from './venice/tts.js';
 import { putMedia } from './media/store.js';
 import { markWardJoined } from './db/ward.js';
 import { wardIntroMessage } from './api/onboard.js';
-import { loadCatalogFromMongo, loadActiveGrant } from './db/catalog.js';
+import { loadActiveGrant, refreshCatalogInto } from './db/catalog.js';
 import { recordActivity } from './db/activity.js';
 
 const config = loadConfig();
@@ -38,8 +38,8 @@ const sendVoiceReply = async (to: string, body: string) => {
 // Catalog comes from the dashboard's Mongo (merchants + products). No dummy data.
 const store = createMemoryListingStore();
 try {
-  const items = await loadCatalogFromMongo();
-  items.forEach((i) => store.create(i));
+  await refreshCatalogInto(store, { force: true });
+  const items = store.list();
   console.log(`Catalog from Mongo: ${items.length} product(s)${items.length ? ` — ${items.map((i) => i.name).join(' | ')}` : ' (empty — add some in the Seller Studio)'}`);
 } catch (err) {
   console.warn('Could not load catalog from Mongo:', (err as Error).message);
@@ -111,6 +111,8 @@ const app = createApp(config, {
     // sending the real result (✅ paid / refused / flagged) via the outbound API.
     enqueue(message.from, async () => {
       try {
+        // Live-reload the catalog so dashboard-added merchants/products are matchable without a restart.
+        await refreshCatalogInto(store);
         // Real spend against the current grant → the bound check enforces the cap
         // off-chain (clean refusal before gas) and the confirmation shows what's left.
         const spent = await loadSpentUsdc(message.from, active.guardian, active.grantedAt);

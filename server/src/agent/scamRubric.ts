@@ -29,9 +29,7 @@ const PRESSURE: { re: RegExp; label: string }[] = [
 export function screenForScam(message: string, listing: Listing, bounds: PurchaseBounds): ScamVerdict {
   const reasons: string[] = [];
 
-  if (!bounds.allowedSellers.includes(listing.sellerId)) {
-    reasons.push(`seller "${listing.sellerName}" is not on the approved list`);
-  }
+  // Merchants are auto-approved — only screen for real scam signals (pressure/secrecy).
   for (const { re, label } of PRESSURE) {
     if (re.test(message)) {
       reasons.push(label);
